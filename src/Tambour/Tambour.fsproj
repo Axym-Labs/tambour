@@ -44,6 +44,8 @@
     <EmbeddedResource Include="Themes/dark.json" LogicalName="Tambour.Themes.dark.json" />
     <AvaloniaResource Include="Fonts/*.ttf" />
     <AvaloniaResource Include="../../assets/tambour.png" Link="Assets/tambour.png" />
+    <!-- Again outside Avalonia, for the register flag, which sets up no app to read it with. -->
+    <EmbeddedResource Include="../../assets/tambour.png" LogicalName="Tambour.Assets.tambour.png" />
   </ItemGroup>
 
   <!-- Marey's and FSharp.Core's sources, at the commits their packages were built from, for go to
