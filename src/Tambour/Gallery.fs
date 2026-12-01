@@ -149,3 +149,22 @@ let fileName (e: Entry) =
     let raw = if String.IsNullOrEmpty script || script = e.Name then e.Name else $"{script}-{e.Name}"
     let bad = Path.GetInvalidFileNameChars()
     String(raw |> Seq.map (fun c -> if Array.contains c bad then '_' else c) |> Array.ofSeq) + ".png"
+
+/// Every entry's picture written into a folder, run by run in the order bound, each named after its script, its
+/// figure and its run, so that no two take one name and none replaces a file already there: the
+/// files written.
+let saveAll (folder: string) (g: Gallery) : string list =
+    Directory.CreateDirectory folder |> ignore
+
+    [ for e in g.Entries |> List.sortBy (fun e -> e.Run, e.Figure) do
+          let stem = Path.GetFileNameWithoutExtension(fileName e) + $"-run{e.Run}"
+          let mutable path = Path.Combine(folder, stem + ".png")
+          let mutable n = 2
+
+          while File.Exists path do
+              path <- Path.Combine(folder, $"{stem}-{n}.png")
+              n <- n + 1
+
+          File.WriteAllBytes(path, e.Png)
+          path ]
+

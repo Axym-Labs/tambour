@@ -104,3 +104,20 @@ let ``a picture's file is named after its script and figure, with nothing a file
     Assert.Equal("figure-fig.png", Gallery.fileName (shot 1 0 "fig" 0uy))
     Assert.Equal("fig.png", Gallery.fileName { shot 1 0 "fig" 0uy with Script = "fig.fsx" })
     Assert.DoesNotContain("/", Gallery.fileName { shot 1 0 "a/b" 0uy with Script = "s.fsx" })
+
+[<Fact>]
+let ``saving all writes every picture once, by script, figure and run, beside what is there`` () =
+    let g = Gallery.empty |> Gallery.startRun |> Gallery.add (shot 1 0 "a" 1uy) |> Gallery.add (shot 1 1 "b" 2uy)
+    let g = g |> Gallery.startRun |> Gallery.add (shot 2 0 "a" 3uy)
+    let folder = IO.Path.Combine(IO.Path.GetTempPath(), $"tambour-gallery-{Guid.NewGuid():N}")
+
+    try
+        IO.Directory.CreateDirectory folder |> ignore
+        IO.File.WriteAllBytes(IO.Path.Combine(folder, "figure-a-run1.png"), [| 0uy |])
+        let written = Gallery.saveAll folder g |> List.map IO.Path.GetFileName
+        Assert.Equal<string list>([ "figure-a-run1-2.png"; "figure-b-run1.png"; "figure-a-run2.png" ], written)
+        Assert.Equal<byte[]>([| 3uy |], IO.File.ReadAllBytes(IO.Path.Combine(folder, "figure-a-run2.png")))
+        Assert.Equal<byte[]>([| 0uy |], IO.File.ReadAllBytes(IO.Path.Combine(folder, "figure-a-run1.png")))
+    finally
+        IO.Directory.Delete(folder, true)
+

@@ -511,6 +511,9 @@ type Msg =
     /// A figure's picture saved or copied: one by id, or the one shown as it is drawn now.
     | SaveImage of int option
     | SaveImageTo of path: string * png: byte[]
+    /// Every entry's picture written into a folder, as PyCharm's Save All Plots does.
+    | SaveAllImages
+    | SaveAllImagesTo of folder: string
     | CopyImage of int option
     | ToggleFigures
     | SetFit of bool
@@ -1235,6 +1238,24 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             { model with Status = $"saved {Path.GetFileName path}" }, Cmd.none
         with e ->
             { model with Status = $"the image was not written: {e.Message}" }, Cmd.none
+    | SaveAllImages when model.Gallery.Entries.IsEmpty -> { model with Status = "there is no figure in the list to save" }, Cmd.none
+    | SaveAllImages ->
+        model,
+        Cmd.OfTask.either
+            (fun () ->
+                task {
+                    let! picked = (topOf env).StorageProvider.OpenFolderPickerAsync(FolderPickerOpenOptions(Title = "Save every figure's image into a folder"))
+                    return picked |> Seq.tryHead |> Option.bind (fun f -> Option.ofObj (f.TryGetLocalPath()))
+                })
+            ()
+            (Option.map SaveAllImagesTo >> Option.defaultValue Dismissed)
+            Failed
+    | SaveAllImagesTo folder ->
+        try
+            let written = Gallery.saveAll folder model.Gallery
+            { model with Status = $"saved {written.Length} images in {Path.GetFileName(Path.TrimEndingDirectorySeparator folder)}" }, Cmd.none
+        with e ->
+            { model with Status = $"the images were not all written: {e.Message}" }, Cmd.none
     | CopyImage id ->
         match imageOf env model id, (topOf env |> Option.ofObj |> Option.bind (fun t -> Option.ofObj t.Clipboard)) with
         | Some(_, png), Some board ->
@@ -2764,6 +2785,7 @@ let commands: Command list =
       c "_Figure" "_Next figure" "" [] (StepEntry 1) (fun m -> not m.Gallery.Entries.IsEmpty)
       c "_Figure" "_Save figure image…" "" [] (SaveImage None) (fun m -> m.Gallery.Viewing.IsSome || not (isNull m.Picture))
       c "_Figure" "_Copy figure image" "" [] (CopyImage None) (fun m -> m.Gallery.Viewing.IsSome || not (isNull m.Picture))
+      c "_Figure" "Save all _images…" "" [] SaveAllImages (fun m -> not m.Gallery.Entries.IsEmpty)
       c "_Figure" "_Delete figure" "" [] (DeleteEntry None) (fun m -> (Gallery.shownIndex m.Selected m.Gallery).IsSome)
       c "_Figure" "Delete _all figures" "" [] ClearEntries (fun m -> not m.Gallery.Entries.IsEmpty)
       c "_Figure" "Zoom to _fit" "" [] (SetFit true) (fun m -> m.Gallery.Viewing.IsSome)
@@ -3543,6 +3565,7 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                     ContextMenu.viewItems [
                         item "_Save image…" (SaveImage(Some e.Id))
                         item "_Copy image" (CopyImage(Some e.Id))
+                        item "Save _all images…" SaveAllImages
                         item "_Delete" (DeleteEntry(Some e.Id))
                         item "Delete _all" ClearEntries
                     ]
