@@ -175,23 +175,34 @@ let rec private leaves (items: Collections.IEnumerable) : MenuItem list =
 /// the menus' side. A key and its menu entry then do the same, shown for the bottom panel.
 [<AvaloniaFact>]
 let ``every command is in a menu with its shortcut, and its keys do what the entry does`` () =
+    // In both keymaps: each key takes its command and no other.
+    for keymap in [ Preferences.PyCharm; Preferences.TambourKeys ] do
+        Preferences.Live.Current <- { Preferences.Live.Current with Keymap = keymap }
+        let window = new Shell.MainWindow("let x = 1\n")
+        window.Show()
+        Dispatcher.UIThread.RunJobs()
+        let menu = window.GetVisualDescendants().OfType<Menu>().Single()
+        let shown = leaves menu.Items
+
+        for c in Shell.commands do
+            match shown |> List.tryFind (fun m -> string m.Header = c.Header) with
+            | None -> failwith $"{c.Header} is in no menu"
+            | Some item ->
+                Assert.Equal(Shell.keymapKeys keymap c |> List.tryHead |> Option.toObj, item.InputGesture)
+
+                for g in Shell.keymapKeys keymap c do
+                    Assert.Equal(Some c.Header, Shell.commandFor g.Key g.KeyModifiers |> Option.map (fun c -> c.Header))
+
+        let keys = Shell.commands |> List.collect (Shell.keymapKeys keymap) |> List.map string
+        Assert.Equal<string list>(List.distinct keys, keys)
+        window.Close()
+
+    Preferences.Live.Current <- { Preferences.Live.Current with Keymap = Preferences.TambourKeys }
     let window = new Shell.MainWindow("let x = 1\n")
     window.Show()
     Dispatcher.UIThread.RunJobs()
     let menu = window.GetVisualDescendants().OfType<Menu>().Single()
     let shown = leaves menu.Items
-
-    for c in Shell.commands do
-        match shown |> List.tryFind (fun m -> string m.Header = c.Header) with
-        | None -> failwith $"{c.Header} is in no menu"
-        | Some item ->
-            Assert.Equal(Option.toObj c.Gesture, item.InputGesture)
-
-            for g in Option.toList c.Gesture @ c.Also do
-                Assert.Equal(Some c.Header, Shell.commandFor g.Key g.KeyModifiers |> Option.map (fun c -> c.Header))
-
-    let keys = Shell.commands |> List.collect (fun c -> Option.toList c.Gesture @ c.Also) |> List.map string
-    Assert.Equal<string list>(List.distinct keys, keys)
 
     let bottom () =
         window.GetVisualDescendants().OfType<TabControl>().Single(fun t -> t.Items.OfType<TabItem>().Any(fun i -> string i.Header = "Output"))
@@ -205,6 +216,42 @@ let ``every command is in a menu with its shortcut, and its keys do what the ent
     Dispatcher.UIThread.RunJobs()
     Assert.True((bottom ()).IsVisible, "its menu entry left the bottom panel closed")
     window.Close()
+
+/// PyCharm's keymap, the app's default: Shift+F10 runs and F5 does not; the tool windows' numbers
+/// show the output and the problems; Ctrl+J is PyCharm's and leaves the panel alone.
+[<AvaloniaFact>]
+let ``in PyCharm's keymap, PyCharm's keys run the script and show the tool windows`` () =
+    Preferences.Live.Current <- { Preferences.Live.Current with Keymap = Preferences.PyCharm }
+
+    try
+        let window = new Shell.MainWindow()
+        window.Show()
+        pumpUntil 60.0 "the workers' start" (fun () -> window.Started.IsCompleted)
+        let pane = window.GetVisualDescendants().OfType<FigurePane>().Single()
+        window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
+        Dispatcher.UIThread.RunJobs()
+        Assert.False(window.Workspaces.[0].Model.Running, "F5 ran the script in PyCharm's keymap")
+        window.KeyPress(Key.F10, RawInputModifiers.Shift, PhysicalKey.F10, null)
+        pumpUntil 30.0 "a figure" (fun () -> not (isNull pane.Picture))
+
+        let bottom () =
+            window.GetVisualDescendants().OfType<TabControl>().Single(fun t -> t.Items.OfType<TabItem>().Any(fun i -> string i.Header = "Output"))
+
+        window.KeyPress(Key.D4, RawInputModifiers.Alt, PhysicalKey.Digit4, null)
+        Dispatcher.UIThread.RunJobs()
+        Assert.Equal(1, (bottom ()).SelectedIndex)
+        window.KeyPress(Key.D6, RawInputModifiers.Alt, PhysicalKey.Digit6, null)
+        Dispatcher.UIThread.RunJobs()
+        Assert.Equal(0, (bottom ()).SelectedIndex)
+        window.KeyPress(Key.J, RawInputModifiers.Control, PhysicalKey.J, "j")
+        Dispatcher.UIThread.RunJobs()
+        Assert.True((bottom ()).IsVisible, "Ctrl+J hid the panel in PyCharm's keymap")
+
+        let tips = window.GetVisualDescendants().OfType<Control>() |> Seq.map (fun c -> string (ToolTip.GetTip c))
+        Assert.Contains("Full view (Ctrl+Shift+F12)", tips)
+        window.Close()
+    finally
+        Preferences.Live.Current <- { Preferences.Live.Current with Keymap = Preferences.TambourKeys }
 
 /// A Marey call short of its witnesses offers its fix on Ctrl+., in its tooltip and its menu; the
 /// fix is one entry of the history, undone to the byte and done again.

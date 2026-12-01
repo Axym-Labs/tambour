@@ -17,8 +17,8 @@ installed, and its packages are on the Releases page.
 
 ## What it does
 
-**Script and figure.** An F# script sits on the left and its figure on the right. F5 or
-Ctrl+Enter runs the script in a worker process, and the figure zooms, pans, reads out under the
+**Script and figure.** An F# script sits on the left and its figure on the right. Shift+F10 runs
+the script in a worker process, and the figure zooms, pans, reads out under the
 pointer and shows a live figure's controls. Export writes PNG, PDF or SVG through Marey's own
 backends, never through a capture of the window.
 
@@ -31,14 +31,19 @@ exactly as before replaces its last picture rather than adding another.
 **The editor** checks the script as it is typed, with completion, tooltips, the call's overloads
 and renaming. A column plotted under the wrong unit is a compile error, underlined where it
 happens. Where Marey can tell what a call is missing, such as `Chart.lineIn t x` without the
-witnesses of its units, Ctrl+. or the right button on the call offers the fix. Ctrl+., Ctrl+Space
-(completion) and F2 (renaming) are Edit menu commands like any other, so their keys can be changed
-in Preferences → Keyboard shortcuts. Ctrl+click or F12 on a name goes to its definition. A
-definition in Marey or FSharp.Core opens read-only in a tab above the script, from the source the
-app carries at the commit it was built from. Alt+Left goes back. Ctrl+/ comments lines out and back in. PyCharm's keys
-work beside Tambour's where they clash with none: Shift+F10 and Ctrl+F5 run, Ctrl+F2 cancels,
-Alt+Enter, Shift+F6, Ctrl+B and Ctrl+Alt+Left as above, and Alt+1, Alt+4 and Alt+6 show the
-files, the output and the problems.
+witnesses of its units, Alt+Enter or the right button on the call offers the fix. Alt+Enter,
+Ctrl+Space (completion) and Shift+F6 (renaming) are Edit menu commands like any other, so their keys
+can be changed in Preferences → Keyboard shortcuts. Ctrl+click or Ctrl+B on a name goes to its
+definition. A definition in Marey or FSharp.Core opens read-only in a tab above the script, from the
+source the app carries at the commit it was built from. Ctrl+Alt+Left goes back. Ctrl+/ comments
+lines out and back in.
+
+**Keys** are PyCharm's by default: Shift+F10 runs, Ctrl+F2 stops, Ctrl+F4 closes a tab, Ctrl+Alt+S
+opens the preferences, Alt+1, Alt+4 and Alt+6 show the files, the output and the problems, and
+Ctrl+Shift+F12 gives the figure the window. A key PyCharm spends on something Tambour does not have
+yet (Ctrl+W, Ctrl+E, Ctrl+Y, Ctrl+Shift+A) does nothing rather than something else. Tambour's own
+keymap (F5 runs, Ctrl+W closes, F2, F12, Ctrl+.) is one choice away in Preferences → Keyboard
+shortcuts, with PyCharm's free keys as second keys in it.
 
 **GUI actions** (title, labels, log axis, domain, theme, legend, colour, facet, fit, a layer)
 edit the script rather than the figure. An action, a fix and typed text share one history, so

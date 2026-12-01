@@ -35,6 +35,7 @@ let private shortcuts: PreferencesView.Shortcut list =
           { Menu = c.Menu
             Header = c.Header
             Keys = Option.toList c.Gesture @ c.Also |> List.map string
+            PyCharmKeys = Shell.keymapKeys Preferences.PyCharm c |> List.map string
             InGrid = c.InGrid
             InEditor = c.InEditor } ]
 
@@ -162,6 +163,44 @@ let ``each preference is written to settings.json, takes effect at once, and fol
         window.Close()
     finally
         Preferences.Live.Set Preferences.defaults
+        App.SettingsDirectory <- before
+
+/// The keymap: PyCharm's for a settings file that names none, as the author's from before does;
+/// chosen on the shortcuts page, written to the file, and in force at once.
+[<AvaloniaFact>]
+let ``the keymap is PyCharm's unless Tambour's is chosen, and the choice takes effect at once`` () =
+    let before = App.SettingsDirectory
+    let dir = (Directory.CreateTempSubdirectory "tambour-keymap").FullName
+    App.SettingsDirectory <- dir
+
+    try
+        File.WriteAllText(Path.Combine(dir, Preferences.FileName), "{ \"theme\": \"light\" }")
+        Assert.Equal(Preferences.PyCharm, (Preferences.read dir).Keymap)
+        Preferences.Live.Set(Preferences.read dir)
+        let dialog = PreferencesView.PreferencesWindow(shortcuts, ignore, None)
+        dialog.Show()
+        dialog.Page <- "Keyboard shortcuts"
+        Dispatcher.UIThread.RunJobs()
+        let keymap () = dialog.GetVisualDescendants().OfType<ComboBox>().Single(fun c -> c.Name = "keymap")
+        let run (key: Key) (modifiers: KeyModifiers) = Shell.commandFor key modifiers |> Option.map (fun c -> c.Header)
+        Assert.Equal("PyCharm", string (keymap ()).SelectedItem)
+        Assert.Equal(Some "_Run", run Key.F10 KeyModifiers.Shift)
+        Assert.Equal(None, run Key.F5 KeyModifiers.None)
+
+        (keymap ()).SelectedItem <- "Tambour"
+        Dispatcher.UIThread.RunJobs()
+        Assert.Equal(Preferences.TambourKeys, (Preferences.read dir).Keymap)
+        Assert.Equal(Some "_Run", run Key.F5 KeyModifiers.None)
+        Assert.Equal(Some "_Close tab", run Key.W KeyModifiers.Control)
+
+        (keymap ()).SelectedItem <- "PyCharm"
+        Dispatcher.UIThread.RunJobs()
+        Assert.Equal(Preferences.PyCharm, (Preferences.read dir).Keymap)
+        Assert.Equal(Some "_Close tab", run Key.F4 KeyModifiers.Control)
+        Assert.Equal(None, run Key.W KeyModifiers.Control)
+        dialog.Close()
+    finally
+        Preferences.Live.Set { Preferences.defaults with Keymap = Preferences.TambourKeys }
         App.SettingsDirectory <- before
 
 /// The Project page: the shown tab's own settings, from its project file and written back to it,

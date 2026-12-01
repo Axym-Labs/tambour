@@ -2810,12 +2810,55 @@ let commands: Command list =
       c "_View" "Move tab to a _new window" "" [] DetachTab always
       c "_Help" "_About Tambour" "" [] About always ]
 
-/// A command's keys now: as the user changed them in the preferences, or its own.
+/// PyCharm's keys for the commands PyCharm has, as JetBrains' reference card for Windows and
+/// Linux gives them (Redo, Rerun and the tool windows' numbers as PyCharm has them besides); none
+/// where PyCharm gives the command's own key to something else and has none for it. A command not
+/// named keeps its own keys: Tambour's table, whose keys PyCharm spends on what Tambour has not.
+let pycharmKeys: Map<string, string list> =
+    Map.ofList
+        [ "_New script", [ "Ctrl+Alt+Shift+Insert" ]
+          "_Open…", []
+          "Save a_ll", []
+          "_Close tab", [ "Ctrl+F4" ]
+          "_Export figure…", []
+          "_Quit", []
+          "_Redo", [ "Ctrl+Shift+Z" ]
+          "Re_name symbol…", [ "Shift+F6" ]
+          "Show _fixes", [ "Alt+Enter" ]
+          "Go to _definition", [ "Ctrl+B" ]
+          "Go _back", [ "Ctrl+Alt+Left" ]
+          "_Preferences…", [ "Ctrl+Alt+S" ]
+          "_Run", [ "Shift+F10"; "Ctrl+F5" ]
+          "_Cancel", [ "Ctrl+F2" ]
+          "_Problems", [ "Alt+D6" ]
+          "_Output", [ "Alt+D4" ]
+          "_Bottom panel", []
+          "_Actions", []
+          "_Files", [ "Alt+D1" ]
+          "F_ull view", [ "Ctrl+Shift+F12" ]
+          "_Next tab", [ "Alt+Right"; "Ctrl+Tab" ]
+          "Pre_vious tab", [ "Alt+Left"; "Ctrl+Shift+Tab" ] ]
+
+/// A command's keys in a keymap, before the user's changes: the shortcut first.
+let keymapKeys (keymap: Preferences.Keymap) (c: Command) : KeyGesture list =
+    match keymap, pycharmKeys.TryFind c.Header with
+    | Preferences.PyCharm, Some keys -> keys |> List.map KeyGesture.Parse
+    | _ -> Option.toList c.Gesture @ c.Also
+
+/// A command's keys now: as the user changed them in the preferences, or the keymap's.
 let gesturesOf (c: Command) =
     match Preferences.Live.Current.Keys.TryFind c.Header with
     | Some "" -> []
     | Some k -> (try [ KeyGesture.Parse k ] with _ -> [])
-    | None -> Option.toList c.Gesture @ c.Also
+    | None -> keymapKeys Preferences.Live.Current.Keymap c
+
+/// A tip with the command's shortcut now, as the menus show it: "Close tab (Ctrl+F4)".
+let tipOf (text: string) (header: string) =
+    match commands |> List.tryFind (fun c -> c.Header = header) |> Option.bind (gesturesOf >> List.tryHead) with
+    | Some g ->
+        let keys = g.ToString("p", null)
+        $"{text} ({keys})"
+    | None -> text
 
 /// The command a key and its modifiers take, if one does.
 let commandFor (key: Key) (modifiers: KeyModifiers) =
@@ -3122,7 +3165,7 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                                     Button.minHeight 0.0
                                     Button.verticalAlignment VerticalAlignment.Center
                                     Button.background Brushes.Transparent
-                                    Button.tip "show the problems (Ctrl+Shift+M)"
+                                    Button.tip (tipOf "show the problems" "_Problems")
                                     Button.onClick ((fun _ -> dispatch (ShowBottom 0)), SubPatchOptions.Always)
                                     Button.content (
                                         statusText
@@ -3263,7 +3306,7 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                   ] ]
             []
             [ if not model.Back.IsEmpty then
-                  paneAction "M9.5,4 L5.5,8 L9.5,12" "Go back (Alt+Left)" false (fun () -> dispatch GoBack)
+                  paneAction "M9.5,4 L5.5,8 L9.5,12" (tipOf "Go back" "Go _back") false (fun () -> dispatch GoBack)
               if model.Shown > 0 then
                   paneAction "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5" "Close this source" false (fun () -> dispatch (CloseSource model.Shown)) ]
 
@@ -3272,7 +3315,7 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
             [ paneTab "Problems" None (Some model.Problems.Length) (model.BottomTab = 0) (fun () -> dispatch (ShowBottom 0))
               paneTab "Output" None None (model.BottomTab = 1) (fun () -> dispatch (ShowBottom 1)) ]
             []
-            [ paneAction "M4.5,6.5 L8,10 L11.5,6.5" "Hide the panel (Ctrl+J)" false (fun () -> dispatch ToggleBottom) ]
+            [ paneAction "M4.5,6.5 L8,10 L11.5,6.5" (tipOf "Hide the panel" "_Bottom panel") false (fun () -> dispatch ToggleBottom) ]
 
     let bottomPanel =
         TabControl.create [
@@ -3444,7 +3487,7 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                                         Border.create [
                                             Border.dock Dock.Right
                                             Border.verticalAlignment VerticalAlignment.Center
-                                            Border.child (paneAction "M8,3.5 V12.5 M3.5,8 H12.5" "New script (Ctrl+N)" false (fun () -> dispatch NewScript))
+                                            Border.child (paneAction "M8,3.5 V12.5 M3.5,8 H12.5" (tipOf "New script" "_New script") false (fun () -> dispatch NewScript))
                                         ]
                                         TextBlock.create [
                                             TextBlock.text (folderName model.Bundle dir)
@@ -3764,13 +3807,13 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                   paneTab source.Table.Name (Some tableGlyph) None (model.Tab = i + 1) (fun () -> dispatch (SelectTab(i + 1))) ]
             [ addTable ]
             [ if model.Tab = 0 then
-                  paneAction "M2,4.5 H14 M2,11.5 H14 M5.5,2.75 V6.25 M10.5,9.75 V13.25" "Show or hide the figure's actions (Ctrl+Shift+A)" model.ActionsOpen (fun () -> dispatch ToggleActions)
-                  paneAction listGlyph "Show or hide the figure list" model.FiguresOpen (fun () -> dispatch ToggleFigures)
+                  paneAction "M2,4.5 H14 M2,11.5 H14 M5.5,2.75 V6.25 M10.5,9.75 V13.25" (tipOf "Show or hide the figure's actions" "_Actions") model.ActionsOpen (fun () -> dispatch ToggleActions)
+                  paneAction listGlyph (tipOf "Show or hide the figure list" "Figure _list") model.FiguresOpen (fun () -> dispatch ToggleFigures)
                   paneAction "M8,1.75 A6.25,6.25 0 1 1 7.99,1.75 Z M8,7.25 V11.25 M8,4.8 V4.81" "Drag to zoom · Shift+drag pans · double-click resets" false ignore
               if model.FullView then
-                  paneAction "M6,2.5 V6 H2.5 M10,2.5 V6 H13.5 M13.5,10 H10 V13.5 M2.5,10 H6 V13.5" "Leave the full view (Escape, Ctrl+Shift+F)" true (fun () -> dispatch ToggleFullView)
+                  paneAction "M6,2.5 V6 H2.5 M10,2.5 V6 H13.5 M13.5,10 H10 V13.5 M2.5,10 H6 V13.5" (tipOf "Leave the full view" "F_ull view") true (fun () -> dispatch ToggleFullView)
               else
-                  paneAction "M2.5,6 V2.5 H6 M10,2.5 H13.5 V6 M13.5,10 V13.5 H10 M6,13.5 H2.5 V10" "Full view (Ctrl+Shift+F)" false (fun () -> dispatch ToggleFullView) ]
+                  paneAction "M2.5,6 V2.5 H6 M10,2.5 H13.5 V6 M13.5,10 V13.5 H10 M6,13.5 H2.5 V10" (tipOf "Full view" "F_ull view") false (fun () -> dispatch ToggleFullView) ]
 
     DockPanel.create [
         DockPanel.background (brush look.Surface)
@@ -4580,7 +4623,7 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
             |> Seq.iteri (fun i w ->
                 let shown = i = active
                 let name = TextBlock(Text = w.ScriptName, VerticalAlignment = VerticalAlignment.Center, Foreground = SolidColorBrush(if shown then look.Text else look.Dim))
-                let close = quiet (mark "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5" look.Dim) "Close tab (Ctrl+W)"
+                let close = quiet (mark "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5" look.Dim) (tipOf "Close tab" "_Close tab")
                 close.Click.Add(fun _ -> closeTab w |> ignore)
                 let row = StackPanel(Orientation = Orientation.Horizontal, Spacing = Tokens.Space.s2)
                 row.Children.Add name
@@ -4656,7 +4699,7 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
                 tab.ContextMenu <- menu
                 strip.Children.Add tab)
 
-            let plus = quiet (mark "M8,3.5 V12.5 M3.5,8 H12.5" look.Dim) "New script (Ctrl+N)"
+            let plus = quiet (mark "M8,3.5 V12.5 M3.5,8 H12.5" look.Dim) (tipOf "New script" "_New script")
             plus.Margin <- Thickness(Tokens.Space.s1, 0.0, 0.0, Tokens.Space.s1)
             plus.VerticalAlignment <- VerticalAlignment.Bottom
             plus.Click.Add(fun _ -> add "" None)
@@ -4742,6 +4785,7 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
                   { Menu = c.Menu
                     Header = c.Header
                     Keys = Option.toList c.Gesture @ c.Also |> List.map string
+                    PyCharmKeys = keymapKeys Preferences.PyCharm c |> List.map string
                     InGrid = c.InGrid
                     InEditor = c.InEditor } ]
 
