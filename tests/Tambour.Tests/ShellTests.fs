@@ -247,8 +247,42 @@ let ``in PyCharm's keymap, PyCharm's keys run the script and show the tool windo
         Dispatcher.UIThread.RunJobs()
         Assert.True((bottom ()).IsVisible, "Ctrl+J hid the panel in PyCharm's keymap")
 
-        let tips = window.GetVisualDescendants().OfType<Control>() |> Seq.map (fun c -> string (ToolTip.GetTip c))
+        let tips = window.GetVisualDescendants().OfType<Control>() |> Seq.map (fun c -> string (ToolTip.GetTip c)) |> List.ofSeq
         Assert.Contains("Full view (Ctrl+Shift+F12)", tips)
+
+        // As PyCharm's tool windows: Alt+4 on the output shown hides the panel, and its stripe's
+        // button shows it again; the toolbar runs and stops, finds actions and opens the
+        // preferences, and exports nothing.
+        window.KeyPress(Key.D4, RawInputModifiers.Alt, PhysicalKey.Digit4, null)
+        Dispatcher.UIThread.RunJobs()
+        window.KeyPress(Key.D4, RawInputModifiers.Alt, PhysicalKey.Digit4, null)
+        Dispatcher.UIThread.RunJobs()
+        Assert.False((bottom ()).IsVisible, "Alt+4 on the output shown left the panel open")
+        let stripe = window.GetVisualDescendants().OfType<Button>().First(fun b -> string (ToolTip.GetTip b) = "Output (Alt+4)")
+        stripe.RaiseEvent(Avalonia.Interactivity.RoutedEventArgs Button.ClickEvent)
+        Dispatcher.UIThread.RunJobs()
+        Assert.True((bottom ()).IsVisible && (bottom ()).SelectedIndex = 1, "the stripe's Output did not show the output")
+
+        for tip in [ "Run (Shift+F10)"; "Cancel (Ctrl+F2)"; "Find action (Ctrl+Shift+A)"; "Preferences (Ctrl+Alt+S)"; "Problems (Alt+6)"; "Figure list" ] do
+            Assert.Contains(tip, tips)
+
+        Assert.DoesNotContain(tips, fun t -> t.StartsWith "Export")
+
+        match Environment.GetEnvironmentVariable "TAMBOUR_CHECK_OUT" with
+        | null
+        | "" -> ()
+        | dir ->
+            let theme = App.Theme
+
+            for name, t in [ "pycharm-layout.png", Preferences.Light; "pycharm-layout-dark.png", Preferences.Dark ] do
+                App.Choose t
+                Dispatcher.UIThread.RunJobs()
+                window.CaptureRenderedFrame().Dispose()
+                use frame = window.CaptureRenderedFrame()
+                frame.Save(IO.Path.Combine(dir, name), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default)
+
+            App.Choose theme
+
         window.Close()
     finally
         Preferences.Live.Current <- { Preferences.Live.Current with Keymap = Preferences.TambourKeys }

@@ -19,8 +19,14 @@ installed, and its packages are on the Releases page.
 
 **Script and figure.** An F# script sits on the left and its figure on the right. Shift+F10 runs
 the script in a worker process, and the figure zooms, pans, reads out under the
-pointer and shows a live figure's controls. Export writes PNG, PDF or SVG through Marey's own
-backends, never through a capture of the window.
+pointer and shows a live figure's controls. File → Export figure… writes PNG, PDF or SVG, the
+format the save dialog's file type, through Marey's own backends, never through a capture of the
+window.
+
+**The window** is laid out as PyCharm's: the menus at the left of the toolbar, and at its right the
+script that runs with Run and Stop, Find action and the preferences. Stripes of tool window buttons
+along the edges open the files (Alt+1), the output (Alt+4), the problems (Alt+6) and the figure
+list, each closing again on a second press.
 
 **The figure list** beside the figure keeps every figure each run drew, newest first, as PyCharm's
 Plots window does. The last run's figures are live; an earlier one shows as the picture it drew,
