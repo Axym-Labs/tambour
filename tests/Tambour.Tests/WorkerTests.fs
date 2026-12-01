@@ -129,6 +129,44 @@ let ``a run's figure arrives as a scene Marey's wire format reads back`` () : Ta
         | Error message -> failwith message
     }
 
+/// The figure list's pictures: after a run's scene, one snapshot per figure in the order bound,
+/// the one on screen the very bytes of its scene, the others laid out at the same size; none
+/// for a run that failed.
+[<Fact>]
+let ``a run sends a snapshot of each of its figures after its scene, and a failed run none`` () : Task =
+    task {
+        let workers = shared.Value
+        let two = twoThousand + "\nlet second = Chart.lineIn U.second U.metre [| 0.0<s>; 1.0<s> |] [| 0.0<m>; 2.0<m> |]\n"
+        let! e, _ = run workers two
+        Assert.True(e.Ok, sprintf "%A" e)
+        Assert.Equal<string list>([ "fig"; "second" ], names e)
+        let shown = e.Selected
+        let! frame, _ = until workers 30.0 scene
+
+        let snapshot =
+            function
+            | Reply.Snapshot f -> Some f
+            | _ -> None
+
+        let! first, between = until workers 30.0 snapshot
+        Assert.DoesNotContain(between, (function Reply.Scene _ -> true | _ -> false))
+        let! second, _ = until workers 30.0 snapshot
+        Assert.Equal<int list>([ 0; 1 ], [ first.Figure; second.Figure ])
+        let same = if shown = 0 then first else second
+        Assert.Equal<byte[]>(frame.Bytes, same.Bytes)
+
+        for f in [ first; second ] do
+            Assert.Equal((frame.Width, frame.Height), (f.Width, f.Height))
+            Assert.True(Result.isOk (Wire.decodeWith f.Bytes), $"snapshot {f.Figure} does not decode")
+
+        // A run that does not compile keeps the figures and sends no picture of them again.
+        let! failed, _ = run workers "let broken : int = \"text\"\n"
+        Assert.False failed.Ok
+        do! workers.SendAsync(Request.Select 0)
+        let! _, seen = until workers 30.0 scene
+        Assert.DoesNotContain(seen, (function Reply.Snapshot _ -> true | _ -> false))
+    }
+
 [<Fact>]
 let ``a figure the script no longer binds is no longer found, and it comes last`` () : Task =
     task {

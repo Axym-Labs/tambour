@@ -66,7 +66,7 @@ module Weight =
     [<Literal>]
     let semibold = 600.0
 
-/// The heights of controls, rows and the window's bars.
+/// The heights of controls, rows, the window's bars, and a figure's thumbnail.
 module Height =
     [<Literal>]
     let controlSm = 24.0
@@ -88,8 +88,10 @@ module Height =
     let status = 24.0
     [<Literal>]
     let icon = 16.0
+    [<Literal>]
+    let thumbnail = 96.0
 
-/// The widths of the file list, a grid column's bounds, and a row's label.
+/// The widths of the file list, a grid column's bounds, a row's label, and the figure list.
 module Width =
     [<Literal>]
     let files = 224.0
@@ -99,6 +101,8 @@ module Width =
     let columnMax = 320.0
     [<Literal>]
     let label = 48.0
+    [<Literal>]
+    let figures = 184.0
 
 /// Corner radii.
 module Radius =

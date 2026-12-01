@@ -199,6 +199,10 @@ type Reply =
     | Placed of Located
     /// A request the worker could not carry out, in a sentence.
     | Failed of message: string
+    /// One figure of the run just evaluated as it first draws, laid out at the pane's size, for
+    /// the figure list: a whole scene, as `Scene` is. Sent after the run's `Evaluated` and its
+    /// `Scene`, once per figure in the order the run bound them, and never for a run that failed.
+    | Snapshot of Frame
 
 // ---- The language service -------------------------------------------------------------------
 

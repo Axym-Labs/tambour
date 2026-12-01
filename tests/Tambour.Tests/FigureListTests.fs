@@ -1,0 +1,165 @@
+/// The figure list beside the figure, as a user meets it, with real workers behind it.
+[<Xunit.Collection("workers")>]
+module Tambour.Tests.FigureListTests
+
+open System
+open System.Diagnostics
+open System.IO
+open System.Linq
+open System.Threading
+open Avalonia.Controls
+open Avalonia.Headless
+open Avalonia.Headless.XUnit
+open Avalonia.Input
+open Avalonia.Threading
+open Avalonia.VisualTree
+open Tambour
+open Xunit
+
+let mutable private explain: unit -> string = fun () -> ""
+
+let private pumpUntil (seconds: float) (what: string) (ready: unit -> bool) =
+    let seconds = if Environment.GetEnvironmentVariable "GITHUB_ACTIONS" = "true" then 3.0 * seconds else seconds
+    let clock = Stopwatch.StartNew()
+
+    while not (ready ()) do
+        if clock.Elapsed.TotalSeconds > seconds then
+            failwith $"{what} did not happen within {seconds} s{explain ()}"
+
+        Dispatcher.UIThread.RunJobs()
+        Thread.Sleep 10
+
+let private log (line: string) =
+    TestContext.Current.TestOutputHelper.WriteLine line
+
+let private save (window: Window) (name: string) =
+    match Environment.GetEnvironmentVariable "TAMBOUR_CHECK_OUT" with
+    | null
+    | "" -> ()
+    | dir ->
+        use frame = window.CaptureRenderedFrame()
+        frame.Save(Path.Combine(dir, name), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default)
+
+/// Two figures, the second's slope `k`.
+let private script (k: string) =
+    "open Marey.UnitsOfMeasure\n"
+    + "let t = Array.init 50 (fun i -> float i * 0.1<s>)\n"
+    + "let decay = Chart.lineIn U.second U.metre t (t |> Array.map (fun t -> 1.0<m> * exp (-t / 2.0<s>)))\n"
+    + $"let rise = Chart.lineIn U.second U.metre t (t |> Array.map (fun t -> {k} * 1.0<m/s> * t))\n"
+
+let private entries (list: ListBox) =
+    list.Items.OfType<Gallery.Listed>() |> Seq.map (fun l -> l.Entry) |> List.ofSeq
+
+let private names (list: ListBox) =
+    entries list |> List.map (fun e -> $"{e.Run}:{e.Name}")
+
+/// Gate 19 (b) and (c): each run's figures listed newest first and kept when the script runs
+/// again; an earlier one shown large as its picture, with the arrow keys moving through the list;
+/// one deleted with Delete, all with the header's button; the picture copied; an unchanged run
+/// listing nothing twice.
+[<AvaloniaFact>]
+let ``each run's figures are listed newest first, and an earlier one is shown as its picture`` () =
+    let window = new Shell.MainWindow(script "2.0")
+    window.Show()
+    pumpUntil 60.0 "the workers' start" (fun () -> window.Started.IsCompleted)
+    let pane = window.GetVisualDescendants().OfType<FigurePane>().Single()
+    let list = window.GetVisualDescendants().OfType<ListBox>().Single(fun l -> l.Name = "figure list")
+    Assert.True(list.IsEffectivelyVisible, "the figure list is not shown")
+    explain <- fun () -> "; listed: " + String.Join(", ", entries list |> List.map (fun e -> $"{e.Run}:{e.Name} {e.Width}x{e.Height} {e.Png.Length}")) + $"; status: {window.Workspaces.[0].Model.Status}"
+    let clock = Stopwatch.StartNew()
+    window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
+    pumpUntil 30.0 "a figure" (fun () -> not (isNull pane.Picture))
+    let scene = clock.Elapsed.TotalMilliseconds
+    pumpUntil 30.0 "the run's two pictures" (fun () -> (entries list).Length = 2)
+    let listed = clock.Elapsed.TotalMilliseconds
+    log $"figure on screen after {scene:F0} ms, both listed after {listed:F0} ms"
+    Assert.Equal<string list>([ "1:decay"; "1:rise" ], names list)
+    // The live figure is the one selected in the list.
+    Assert.Equal(0, list.SelectedIndex)
+
+    // The first run's pictures are laid out before the actions panel takes its height, so they
+    // differ from the next run's; the second run is the first at the pane's settled size.
+    let clear = window.GetVisualDescendants().OfType<Button>().Single(fun b -> string (ToolTip.GetTip b) = "Delete all figures from the list")
+    window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
+    pumpUntil 30.0 "the second run's pictures" (fun () -> (entries list |> List.filter (fun e -> e.Run = 2)).Length = 2)
+    clear.RaiseEvent(Avalonia.Interactivity.RoutedEventArgs Button.ClickEvent)
+    pumpUntil 5.0 "the list emptied" (fun () -> (entries list).IsEmpty)
+    window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
+    pumpUntil 30.0 "the third run's pictures" (fun () -> names list = [ "3:decay"; "3:rise" ])
+
+    // The script changed and run again: its figures on top, the first run's kept below.
+    let editor = window.GetVisualDescendants().OfType<ScriptEditor>().Single()
+    let at = editor.Text.IndexOf "2.0 * 1.0<m/s>"
+    editor.Editor.Document.Replace(at, 3, "5.0")
+    window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
+    // `decay` drew the same, so its first picture gave way to the new one.
+    pumpUntil 30.0 "the changed run's pictures" (fun () -> names list = [ "4:decay"; "4:rise"; "3:rise" ])
+    // The live run's two say so; the earlier one gives its time.
+    pumpUntil 5.0 "the live ones marked" (fun () ->
+        window.CaptureRenderedFrame().Dispose()
+        list.GetVisualDescendants().OfType<TextBlock>().Count(fun t -> t.Text = "now") = 2)
+    save window "figure-list.png"
+
+    // An earlier figure, chosen in the list: its picture in place of the live pane, and the
+    // export of the live figure not offered for it.
+    list.SelectedIndex <- 2
+    pumpUntil 5.0 "the earlier picture" (fun () -> not pane.IsEffectivelyVisible)
+    pumpUntil 5.0 "the picture shown large" (fun () ->
+        window.CaptureRenderedFrame().Dispose()
+        window.GetVisualDescendants().OfType<Image>().Any(fun i -> i.IsEffectivelyVisible && i.Bounds.Width > 200.0))
+    Assert.True(window.GetVisualDescendants().OfType<TextBlock>().Any(fun t -> not (isNull t.Text) && t.Text.StartsWith "rise, run 3 at"), "the banner does not say what is shown")
+    let export = Shell.commands |> List.find (fun c -> c.Header = "_Export figure…")
+    let workspace = window.Workspaces.[0]
+    Assert.False(export.Enabled workspace.Model, "export is offered for an earlier run's picture")
+    save window "figure-list-earlier.png"
+
+    // The arrow keys move through the list: up to the live `rise`, which the pane drives again.
+    // As a click leaves it: the entry's own container focused.
+    (list.ContainerFromIndex list.SelectedIndex).Focus() |> ignore
+    window.KeyPress(Key.Up, RawInputModifiers.None, PhysicalKey.ArrowUp, null)
+    pumpUntil 10.0 "the live figure again" (fun () -> pane.IsEffectivelyVisible && workspace.Model.Selected = 1)
+    pumpUntil 30.0 "its scene" (fun () -> not (isNull pane.Picture) && pane.Picture.Figure = 1)
+    Assert.Equal(1, list.SelectedIndex)
+
+    // Ctrl+C in the list copies the figure's picture.
+    window.KeyPress(Key.C, RawInputModifiers.Control, PhysicalKey.C, "c")
+    pumpUntil 10.0 "the copy" (fun () -> workspace.Model.Status = "copied the figure's image")
+
+    // Delete takes it off the list, and the one that took its place is shown: the earlier `rise`.
+    window.KeyPress(Key.Delete, RawInputModifiers.None, PhysicalKey.Delete, null)
+    pumpUntil 10.0 "the figure deleted" (fun () -> names list = [ "4:decay"; "3:rise" ])
+    pumpUntil 10.0 "the next one shown" (fun () -> list.SelectedIndex = 1 && not pane.IsEffectivelyVisible)
+
+    // The same script run again lists nothing twice: its pictures replace the last run's.
+    window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
+    pumpUntil 30.0 "the unchanged run's pictures" (fun () -> names list = [ "5:decay"; "5:rise"; "3:rise" ])
+    Assert.True(pane.IsEffectivelyVisible, "a run does not show its own figure")
+
+    // Delete all, from the list's header: the list is empty and the live figure stays.
+    clear.RaiseEvent(Avalonia.Interactivity.RoutedEventArgs Button.ClickEvent)
+    pumpUntil 5.0 "the list emptied" (fun () -> (entries list).IsEmpty)
+    Assert.True(pane.IsEffectivelyVisible && not (isNull pane.Picture), "the live figure went with the list")
+    window.Close()
+
+/// The list is hidden and shown again from the View menu's command, and a script that throws
+/// lists nothing.
+[<AvaloniaFact>]
+let ``the figure list hides from its command, and a run that fails adds nothing`` () =
+    let window = new Shell.MainWindow(script "1.0")
+    window.Show()
+    pumpUntil 60.0 "the workers' start" (fun () -> window.Started.IsCompleted)
+    let list = window.GetVisualDescendants().OfType<ListBox>().Single(fun l -> l.Name = "figure list")
+    window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
+    pumpUntil 30.0 "the run's two pictures" (fun () -> (entries list).Length = 2)
+    let editor = window.GetVisualDescendants().OfType<ScriptEditor>().Single()
+    editor.Editor.Document.Insert(editor.Text.Length, "let broken : int = \"text\"\n")
+    window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
+    pumpUntil 30.0 "the failed run" (fun () -> window.Workspaces.[0].Model.Status = "the script does not compile")
+    Dispatcher.UIThread.RunJobs()
+    Assert.Equal(2, (entries list).Length)
+    let toggle = Shell.commands |> List.find (fun c -> c.Header = "Figure _list")
+    window.Workspaces.[0].Post toggle.Msg
+    pumpUntil 5.0 "the list hidden" (fun () -> not list.IsEffectivelyVisible)
+    window.Workspaces.[0].Post toggle.Msg
+    pumpUntil 5.0 "the list shown" (fun () -> list.IsEffectivelyVisible)
+    window.Close()

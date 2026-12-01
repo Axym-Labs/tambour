@@ -174,6 +174,21 @@ type private Worker(send: Reply -> unit, flush: unit -> unit) =
         session <- Some s
         send (Reply.Ready { Elapsed = sinceStart (); Heap = GC.GetTotalMemory true })
 
+    /// Every figure of the run just made, as it first draws, after the one on screen has gone:
+    /// that one's scene is the bytes already sent, the others are laid out at the same size. A
+    /// figure that throws while laid out is left out, as it would fail when selected.
+    let snapshots (shown: Shown) (shownBytes: byte[]) =
+        figures
+        |> List.iteri (fun i found ->
+            if i = shown.Index then
+                send (Reply.Snapshot(frameOf shown shownBytes))
+            else
+                try
+                    let s = layOut i found
+                    send (Reply.Snapshot(frameOf s (Wire.encodeWith measurer s.Scene)))
+                with _ ->
+                    ())
+
     let evaluate (m: Evaluate) (s: Evaluation.Session) =
         let run = s.Run(m.Text, m.Path)
         let clock = Stopwatch.StartNew()
@@ -221,6 +236,7 @@ type private Worker(send: Reply -> unit, flush: unit -> unit) =
             | Some s, Some bytes ->
                 send (Reply.Controls(controlsOf s.Index s.Live s.State))
                 send (Reply.Scene(frameOf s bytes))
+                snapshots s bytes
             | _ -> ()
         | Ok _ -> evaluated false run.Exception run.Diagnostics timings run.Prelude
 

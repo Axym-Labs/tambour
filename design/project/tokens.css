@@ -37,10 +37,12 @@
   --h-pane-header: 36px;
   --h-status: 24px;
   --h-icon: 16px;
+  --h-thumbnail: 96px;
   --w-files: 224px;
   --w-column-min: 40px;
   --w-column-max: 320px;
   --w-label: 48px;
+  --w-figures: 184px;
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 8px;

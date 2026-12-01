@@ -11,6 +11,8 @@
     <Compile Include="ProtocolTests.fs" />
     <Compile Include="WorkerTests.fs" />
     <Compile Include="ShellTests.fs" />
+    <Compile Include="GalleryTests.fs" />
+    <Compile Include="FigureListTests.fs" />
     <Compile Include="AnalysisTests.fs" />
     <Compile Include="EditorTests.fs" />
     <Compile Include="TypingTests.fs" />

@@ -67,7 +67,8 @@ let replies: obj[] list =
       Reply.Exported { Figure = 1; Width = 800.0; Height = 500.0; Bytes = Array.init 300 byte }
       Reply.Failed "no"
       Reply.Picked { Figure = 1; Values = [| 0.5; nan |] }
-      Reply.Placed { Figure = 0; Values = [| 10.0; 20.0 |] } ]
+      Reply.Placed { Figure = 0; Values = [| 10.0; 20.0 |] }
+      Reply.Snapshot { Figure = 2; Width = 640.0; Height = 400.0; Bytes = Array.init 70 byte } ]
     |> List.map (fun r -> [| box r |])
 
 // Structural equality would hold even for a codec that dropped a NaN, so the JSON form of each

@@ -91,8 +91,8 @@ let fsharp =
     line $"let uiFont = FontFamily \"{uiFont}\""
     line ""
     literals "Weight" "Font weights." [ for n, v in group "weight" -> n, number v ]
-    literals "Height" "The heights of controls, rows and the window's bars." [ for n, v in group "height" -> n, number v ]
-    literals "Width" "The widths of the file list, a grid column's bounds, and a row's label." [ for n, v in group "width" -> n, number v ]
+    literals "Height" "The heights of controls, rows, the window's bars, and a figure's thumbnail." [ for n, v in group "height" -> n, number v ]
+    literals "Width" "The widths of the file list, a grid column's bounds, a row's label, and the figure list." [ for n, v in group "width" -> n, number v ]
     literals "Radius" "Corner radii." [ for n, v in group "radius" -> n, number v ]
     line "[<Literal>]"
     line $"let border = %.1f{border}"

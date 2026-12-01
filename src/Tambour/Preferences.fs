@@ -51,6 +51,8 @@ type Preferences =
       FilesOpen: bool
       BottomOpen: bool
       ActionsOpen: bool
+      /// Whether the figure list beside the figure is shown.
+      FiguresOpen: bool
       /// The editor's type size, in px.
       EditorSize: float
       /// Whether typing an opener puts in its closer.
@@ -79,6 +81,7 @@ let defaults =
       FilesOpen = true
       BottomOpen = true
       ActionsOpen = true
+      FiguresOpen = true
       EditorSize = 14.0
       AutoClose = true
       Ligatures = true
@@ -170,6 +173,7 @@ let read (directory: string) : Preferences =
           FilesOpen = flag "files"
           BottomOpen = flag "bottom"
           ActionsOpen = flag "actions"
+          FiguresOpen = flag "figures"
           EditorSize = number "editorSize" defaults.EditorSize editorSizes
           AutoClose = flag "autoClose"
           Ligatures = flag "ligatures"
@@ -203,6 +207,7 @@ let write (directory: string) (preferences: Preferences) =
               "files", box preferences.FilesOpen
               "bottom", box preferences.BottomOpen
               "actions", box preferences.ActionsOpen
+              "figures", box preferences.FiguresOpen
               "editorSize", box preferences.EditorSize
               "autoClose", box preferences.AutoClose
               "ligatures", box preferences.Ligatures

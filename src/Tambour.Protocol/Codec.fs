@@ -112,6 +112,7 @@ module Codec =
         | Reply.Failed message -> tagged 72uy message
         | Reply.Picked m -> tagged 73uy m
         | Reply.Placed m -> tagged 74uy m
+        | Reply.Snapshot f -> binary 75uy f
 
     let decodeReply (bytes: byte[]) : Reply =
         nonEmpty bytes
@@ -128,6 +129,7 @@ module Codec =
         | 72uy -> Reply.Failed(body bytes)
         | 73uy -> Reply.Picked(body bytes)
         | 74uy -> Reply.Placed(body bytes)
+        | 75uy -> Reply.Snapshot(frame bytes)
         | tag -> raise (ProtocolException $"no reply has the tag {tag}")
 
     // The language service's requests from 16, its replies from 96.
