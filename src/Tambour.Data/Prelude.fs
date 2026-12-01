@@ -430,7 +430,7 @@ let generate (sources: Source list) : string =
                 match c.Values, Units.typing c.Unit with
                 | Floats _, Typed(measure, factor) when factor = 1.0 -> "LanguagePrimitives.FloatWithMeasure<" + measure + "> (" + raw + ")"
                 | Floats _, Typed(measure, factor) ->
-                    "LanguagePrimitives.FloatWithMeasure<" + measure + "> (" + raw + " * " + factor.ToString("R", invariant) + ")"
+                    "LanguagePrimitives.FloatWithMeasure<" + measure + "> (" + raw + " * " + roundTrip factor + ")"
                 | _ -> raw
 
             if s.File.EndsWith ".arrow" then

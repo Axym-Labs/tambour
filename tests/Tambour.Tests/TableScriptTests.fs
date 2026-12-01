@@ -133,6 +133,37 @@ let ``a column under the wrong unit is FS0001 in the editor, in the worker, and 
             Assert.Contains("300 rows", out)
     }
 
+/// A prefix with a whole-number factor (kBq is 1000 s⁻¹, km is 1000 m) is a float factor in the
+/// prelude outside Tambour, so plain `dotnet fsi` compiles it and reads the value in SI (issue #5).
+[<Fact>]
+let ``a whole-number unit factor compiles and reads in SI in plain dotnet fsi`` () =
+    if not (Evaluation.sdkInstalled ()) then
+        Assert.Skip "no .NET SDK, so no dotnet fsi"
+
+    let dir = (Directory.CreateTempSubdirectory "tambour-factor").FullName
+    Directory.CreateDirectory(Path.Combine(dir, "tables")) |> ignore
+
+    let table =
+        { Name = "praeparate"
+          Columns =
+            [ { Name = "Praeparat"; Unit = null; Values = Texts [| "I"; "II" |]; Uncertainty = None }
+              { Name = "A0"; Unit = "kBq"; Values = Floats [| 346.0; 12.5 |]; Uncertainty = None }
+              { Name = "Distance"; Unit = "km"; Values = Floats [| 1.5; 2.0 |]; Uncertainty = None } ] }
+
+    let file = "tables/praeparate.csv"
+    Csv.writeFile (Path.Combine(dir, file)) table
+    Tables.writePrelude dir [ { Table = table; File = file } ] |> ignore
+    Assert.Contains("* 1000.0)", File.ReadAllText(Path.Combine(dir, "prelude.fsx")))
+
+    let script =
+        "#load \"prelude.fsx\"\nopen Prelude\n\n"
+        + "for r in praeparate do\n    printfn \"%s %.17g %.17g\" r.Praeparat (float r.A0) (float r.Distance)\n"
+
+    File.WriteAllText(Path.Combine(dir, "read.fsx"), script)
+    let code, out, err = dotnetFsi dir "read.fsx"
+    Assert.True((code = 0), $"dotnet fsi exited {code}: {err}")
+    Assert.Equal("I 346000 1500\nII 12500 2000\n", out.Replace("\r\n", "\n"))
+
 [<Fact>]
 let ``a value edit to a million rows reaches the figure without the prelude compiled again`` () : Task =
     task {
