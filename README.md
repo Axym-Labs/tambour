@@ -41,7 +41,9 @@ lines out and back in.
 **Keys** are PyCharm's by default: Shift+F10 runs, Ctrl+F2 stops, Ctrl+F4 closes a tab, Ctrl+Alt+S
 opens the preferences, Alt+1, Alt+4 and Alt+6 show the files, the output and the problems, and
 Ctrl+Shift+F12 gives the figure the window. A key PyCharm spends on something Tambour does not have
-yet (Ctrl+W, Ctrl+E, Ctrl+Y, Ctrl+Shift+A) does nothing rather than something else. Tambour's own
+yet (Ctrl+W, Ctrl+E, Ctrl+Y) does nothing rather than something else. **Find action** (Ctrl+Shift+A, or
+Shift twice; F1 in Tambour's keymap) finds any command by its name, or by PyCharm's name for it,
+with its menu and keys, and does it on Enter. Tambour's own
 keymap (F5 runs, Ctrl+W closes, F2, F12, Ctrl+.) is one choice away in Preferences → Keyboard
 shortcuts, with PyCharm's free keys as second keys in it.
 

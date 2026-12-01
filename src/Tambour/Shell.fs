@@ -259,6 +259,14 @@ let private topOf (env: Env) : TopLevel = TopLevel.GetTopLevel env.Host
 [<Literal>]
 let private MaxOutput = 200_000
 
+/// How soon a second Shift after the first opens Find action, in milliseconds.
+[<Literal>]
+let private DoubleShift = 400.0
+
+/// How many matches Find action shows.
+[<Literal>]
+let FindShown = 12
+
 /// A library's source, or a file beside the script, opened read-only by go to definition: where
 /// it is (in the sources the app carries, or on disk), its tab's name and tip, its text, and the
 /// line last gone to in it.
@@ -357,6 +365,9 @@ type Model =
       FiguresOpen: bool
       /// Whether an earlier run's picture is fitted to the pane rather than drawn at its own size.
       FitImage: bool
+      /// Find action: what is typed while it is open, and the match chosen among those shown.
+      Finding: string option
+      FoundIndex: int
       /// How each table's columns are shown in its grid, by table name.
       Layouts: Map<string, GridLayout>
       /// Whether the right side takes the whole window.
@@ -517,6 +528,13 @@ type Msg =
     | CopyImage of int option
     | ToggleFigures
     | SetFit of bool
+    /// Find action: opened, typed into, a match chosen by a step, the chosen one done, closed.
+    | FindAction
+    | FindTyped of string
+    | FindStep of step: int * shown: int
+    /// A match done: its message, or none where it cannot be done now, and its name.
+    | FindRun of Msg option * name: string
+    | FindClose
     /// The workspace disposed: its loop stops and its subscriptions with it, so a closed tab no
     /// longer watches its file or the preferences.
     | Ended
@@ -590,6 +608,8 @@ let init (script: string) () : Model * Cmd<Msg> =
       Gallery = Gallery.empty
       FiguresOpen = panes.FiguresOpen
       FitImage = true
+      Finding = None
+      FoundIndex = 0
       Layouts = Map.empty
       FullView = false
       Recent = []
@@ -1196,6 +1216,13 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
     | Select index when index >= 0 -> { model with Gallery = { model.Gallery with Viewing = None } }, Cmd.none
     | Select _ -> model, Cmd.none
     | Snapshotted entry -> { model with Gallery = Gallery.add entry model.Gallery }, Cmd.none
+    | FindAction -> { model with Finding = Some(model.Finding |> Option.defaultValue ""); FoundIndex = 0 }, Cmd.none
+    | FindTyped text when model.Finding.IsSome -> { model with Finding = Some text; FoundIndex = 0 }, Cmd.none
+    | FindTyped _ -> model, Cmd.none
+    | FindStep(step, shown) -> { model with FoundIndex = (if shown = 0 then 0 else max 0 (min (shown - 1) (model.FoundIndex + step))) }, Cmd.none
+    | FindRun(Some msg, _) -> { model with Finding = None }, Cmd.ofMsg msg
+    | FindRun(None, name) -> { model with Status = $"{name} cannot be done now" }, Cmd.none
+    | FindClose -> { model with Finding = None }, Cmd.none
     | ShowEntry id ->
         match Gallery.tryFind id model.Gallery with
         | Some e when Gallery.isLive model.Gallery e -> model, Cmd.ofMsg (Select e.Figure)
@@ -2808,6 +2835,7 @@ let commands: Command list =
       c "_View" "_Next tab" "Ctrl+Tab" [] (CycleTab 1) always
       c "_View" "Pre_vious tab" "Ctrl+Shift+Tab" [] (CycleTab -1) always
       c "_View" "Move tab to a _new window" "" [] DetachTab always
+      c "_Help" "Find _action…" "F1" [] FindAction always
       c "_Help" "_About Tambour" "" [] About always ]
 
 /// PyCharm's keys for the commands PyCharm has, as JetBrains' reference card for Windows and
@@ -2837,7 +2865,8 @@ let pycharmKeys: Map<string, string list> =
           "_Files", [ "Alt+D1" ]
           "F_ull view", [ "Ctrl+Shift+F12" ]
           "_Next tab", [ "Alt+Right"; "Ctrl+Tab" ]
-          "Pre_vious tab", [ "Alt+Left"; "Ctrl+Shift+Tab" ] ]
+          "Pre_vious tab", [ "Alt+Left"; "Ctrl+Shift+Tab" ]
+          "Find _action…", [ "Ctrl+Shift+A" ] ]
 
 /// A command's keys in a keymap, before the user's changes: the shortcut first.
 let keymapKeys (keymap: Preferences.Keymap) (c: Command) : KeyGesture list =
@@ -2866,6 +2895,55 @@ let commandFor (key: Key) (modifiers: KeyModifiers) =
     |> List.tryFind (fun c -> gesturesOf c |> List.exists (fun g -> g.Key = key && g.KeyModifiers = modifiers))
 
 let private commandNamed (header: string) = commands |> List.find (fun c -> c.Header = header)
+
+/// A command's name as read, without its access key's mark or its ellipsis.
+let plainName (header: string) = header.Replace("_", "").TrimEnd('…')
+
+/// Words a command is also found by: what PyCharm calls it, where that differs.
+let private alsoCalled =
+    Map.ofList
+        [ "_Preferences…", "settings options"
+          "_Cancel", "stop"
+          "_Run", "rerun execute"
+          "Show _fixes", "context actions intentions quick fix"
+          "Re_name symbol…", "refactor"
+          "Go to _definition", "declaration navigate"
+          "Go _back", "navigate back"
+          "_Close tab", "close editor"
+          "F_ull view", "hide all tool windows"
+          "Figure _list", "plots"
+          "_Delete figure", "close plot"
+          "Delete _all figures", "close all plots"
+          "Save all _images…", "save all plots"
+          "_Save figure image…", "save as image plot"
+          "_Copy figure image", "copy plot"
+          "_Problems", "tool window"
+          "_Output", "run tool window console"
+          "_Files", "project tool window"
+          "_Export figure…", "save plot pdf svg png"
+          "Co_mment lines", "line comment" ]
+
+/// The commands a query finds, best first: those whose name begins with it, then those with a word
+/// that does, then those whose name, menu or other names hold it; every word of the query must be
+/// found. In the order of the menus within each kind.
+let matchingCommands (query: string) : Command list =
+    let words = query.Trim().ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries)
+    let index = commands |> List.mapi (fun i c -> c.Header, i) |> Map.ofList
+
+    let rank (c: Command) =
+        let name = (plainName c.Header).ToLowerInvariant()
+        let all = $"{name} {(plainName c.Menu).ToLowerInvariant()} {alsoCalled.TryFind c.Header |> Option.defaultValue String.Empty}"
+
+        if words.Length = 0 then Some 0
+        elif not (words |> Array.forall (fun w -> all.Contains w)) then None
+        elif name.StartsWith(String.Join(" ", words)) then Some 0
+        elif words |> Array.forall (fun w -> name.Split(' ') |> Array.exists (fun n -> n.StartsWith w)) then Some 1
+        else Some 2
+
+    commands
+    |> List.choose (fun c -> rank c |> Option.map (fun r -> r, index.[c.Header], c))
+    |> List.sortBy (fun (r, i, _) -> r, i)
+    |> List.map (fun (_, _, c) -> c)
 
 /// A small drawn icon: stroked in a colour, or a solid shape filled with it; faint while it
 /// cannot be taken.
@@ -3815,11 +3893,129 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
               else
                   paneAction "M2.5,6 V2.5 H6 M10,2.5 H13.5 V6 M13.5,10 V13.5 H10 M6,13.5 H2.5 V10" (tipOf "Full view" "F_ull view") false (fun () -> dispatch ToggleFullView) ]
 
+    /// Find action: a field and the commands it finds, over the window under the toolbar.
+    let findPopup : IView =
+        let query = model.Finding |> Option.defaultValue ""
+        let found = if model.Finding.IsSome then matchingCommands query |> List.truncate FindShown else []
+        let run (c: Command) = dispatch (FindRun((if c.Enabled model then Some c.Msg else None), plainName c.Header))
+
+        let row (i: int) (c: Command) : IView =
+            let enabled = c.Enabled model
+            let keys = gesturesOf c |> List.tryHead |> Option.map PreferencesView.shownGesture |> Option.defaultValue ""
+
+            Button.create [
+                Button.focusable false
+                Button.horizontalAlignment HorizontalAlignment.Stretch
+                Button.horizontalContentAlignment HorizontalAlignment.Stretch
+                Button.minHeight Tokens.Height.row
+                Button.background (if i = model.FoundIndex then brush look.Roles.AccentSubtle :> IBrush else Brushes.Transparent)
+                Button.cornerRadius (CornerRadius Tokens.Radius.sm)
+                Button.padding (Thickness(Tokens.Space.s2, 0.0))
+                Button.onClick ((fun _ -> run c), SubPatchOptions.Always)
+                Button.content (
+                    DockPanel.create [
+                        DockPanel.children [
+                            TextBlock.create [
+                                DockPanel.dock Dock.Right
+                                TextBlock.text keys
+                                TextBlock.fontSize Tokens.Type.small
+                                TextBlock.foreground (brush look.Dim)
+                                TextBlock.verticalAlignment VerticalAlignment.Center
+                            ]
+                            TextBlock.create [
+                                DockPanel.dock Dock.Right
+                                TextBlock.text (plainName c.Menu)
+                                TextBlock.fontSize Tokens.Type.small
+                                TextBlock.foreground (brush look.Roles.Faint)
+                                TextBlock.margin (Thickness(Tokens.Space.s3, 0.0))
+                                TextBlock.verticalAlignment VerticalAlignment.Center
+                            ]
+                            TextBlock.create [
+                                TextBlock.text (plainName c.Header)
+                                TextBlock.foreground (brush (if enabled then look.Text else look.Roles.Faint))
+                                TextBlock.verticalAlignment VerticalAlignment.Center
+                                TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                            ]
+                        ]
+                    ]
+                )
+            ]
+
+        Popup.create [
+            DockPanel.dock Dock.Top
+            Primitives.Popup.isOpen model.Finding.IsSome
+            Primitives.Popup.placement PlacementMode.AnchorAndGravity
+            Primitives.Popup.placementAnchor Avalonia.Controls.Primitives.PopupPositioning.PopupAnchor.Top
+            Primitives.Popup.placementGravity Avalonia.Controls.Primitives.PopupPositioning.PopupGravity.Bottom
+            Primitives.Popup.verticalOffset (Tokens.Height.toolbar + Tokens.Space.s4)
+            Primitives.Popup.isLightDismissEnabled true
+            Primitives.Popup.onClosed ((fun _ -> if model.Finding.IsSome then dispatch FindClose), SubPatchOptions.Always)
+            Primitives.Popup.onOpened (
+                (fun (p: Primitives.Popup) ->
+                    if not (isNull p.Child) then
+                        p.Child.GetVisualDescendants()
+                        |> Seq.tryPick (function :? TextBox as t -> Some t | _ -> None)
+                        |> Option.iter (fun t -> Dispatcher.UIThread.Post(fun () -> t.Focus() |> ignore))),
+                SubPatchOptions.Always
+            )
+            Primitives.Popup.child (
+                Border.create [
+                    Border.width Tokens.Width.find
+                    Border.background (brush look.Raised)
+                    Border.borderBrush (brush look.Line)
+                    Border.borderThickness (Thickness Tokens.border)
+                    Border.cornerRadius (CornerRadius Tokens.Radius.lg)
+                    Border.padding (Thickness Tokens.Space.s2)
+                    Border.boxShadow ((BoxShadow(OffsetX = fst Tokens.shadowOffset, OffsetY = snd Tokens.shadowOffset, Blur = Tokens.shadowBlur, Color = look.Roles.Shadow)))
+                    Border.child (
+                        DockPanel.create [
+                            DockPanel.children [
+                                TextBox.create [
+                                    DockPanel.dock Dock.Top
+                                    TextBox.name "find action"
+                                    TextBox.placeHolderText "Type an action's name"
+                                    TextBox.margin (Thickness(0.0, 0.0, 0.0, Tokens.Space.s2))
+                                    TextBox.text query
+                                    TextBox.onTextChanged ((fun t -> if model.Finding.IsSome && t <> query then dispatch (FindTyped t)), SubPatchOptions.Always)
+                                    TextBox.onKeyDown (
+                                        (fun e ->
+                                            match e.Key with
+                                            | Key.Down ->
+                                                e.Handled <- true
+                                                dispatch (FindStep(1, found.Length))
+                                            | Key.Up ->
+                                                e.Handled <- true
+                                                dispatch (FindStep(-1, found.Length))
+                                            | Key.Enter ->
+                                                e.Handled <- true
+                                                found |> List.tryItem model.FoundIndex |> Option.iter run
+                                            | _ -> ()),
+                                        SubPatchOptions.Always
+                                    )
+                                    // The field takes Escape's press itself; its release closes.
+                                    TextBox.onKeyUp ((fun e -> if e.Key = Key.Escape then dispatch FindClose), SubPatchOptions.Always)
+                                ]
+                                TextBlock.create [
+                                    DockPanel.dock Dock.Top
+                                    TextBlock.isVisible (found.IsEmpty && model.Finding.IsSome)
+                                    TextBlock.text "No action has that name."
+                                    TextBlock.foreground (brush look.Dim)
+                                    TextBlock.margin (Thickness(Tokens.Space.s2))
+                                ]
+                                StackPanel.create [ StackPanel.children (found |> List.mapi row) ]
+                            ]
+                        ]
+                    )
+                ]
+            )
+        ]
+
     DockPanel.create [
         DockPanel.background (brush look.Surface)
         DockPanel.children [
             toolbar
             statusBar
+            findPopup
             // Always in its place, hidden rather than left out: a child left out moves the ones
             // after it, and the editor would be made anew.
             match model.Project with
@@ -3998,9 +4194,38 @@ let private subscriptions (env: Env) (host: Control) (titled: string -> unit) (e
     // popup, Ctrl+Z to a text box).
     let keys (dispatch: Msg -> unit) : IDisposable =
         let mutable top: TopLevel = null
+        // Shift pressed and let go with nothing between, and when: a second press soon after opens
+        // Find action, as PyCharm's double Shift opens its search.
+        let mutable shiftAlone = false
+        let mutable shiftDown = DateTime.MinValue
+        let mutable shiftUp = DateTime.MinValue
+        let isShift (k: Key) = k = Key.LeftShift || k = Key.RightShift
+
+        let released =
+            EventHandler<KeyEventArgs>(fun _ e ->
+                if isShift e.Key && shiftAlone then
+                    // A tap, not Shift held for a while.
+                    if (DateTime.UtcNow - shiftDown).TotalMilliseconds < DoubleShift then shiftUp <- DateTime.UtcNow
+                    shiftAlone <- false)
 
         let handler =
             EventHandler<KeyEventArgs>(fun _ e ->
+                if isShift e.Key && shiftAlone then
+                    // A held key repeats its press.
+                    ()
+                elif isShift e.Key then
+                    let twice = (DateTime.UtcNow - shiftUp).TotalMilliseconds < DoubleShift
+                    shiftUp <- DateTime.MinValue
+                    shiftAlone <- not twice && e.KeyModifiers = KeyModifiers.Shift
+                    shiftDown <- DateTime.UtcNow
+
+                    if twice && host.IsEffectivelyVisible && Preferences.Live.Current.Keymap = Preferences.PyCharm then
+                        e.Handled <- true
+                        dispatch FindAction
+                else
+                    shiftAlone <- false
+                    shiftUp <- DateTime.MinValue
+
                 let inGrid () =
                     match top.FocusManager with
                     | null -> false
@@ -4027,12 +4252,15 @@ let private subscriptions (env: Env) (host: Control) (titled: string -> unit) (e
         let detach () =
             if not (isNull top) then
                 top.RemoveHandler(InputElement.KeyDownEvent, handler)
+                top.RemoveHandler(InputElement.KeyUpEvent, released)
                 top <- null
 
         let attach () =
             detach ()
             top <- TopLevel.GetTopLevel host
-            if not (isNull top) then top.AddHandler(InputElement.KeyDownEvent, handler, RoutingStrategies.Tunnel) |> ignore
+            if not (isNull top) then
+                top.AddHandler(InputElement.KeyDownEvent, handler, RoutingStrategies.Tunnel) |> ignore
+                top.AddHandler(InputElement.KeyUpEvent, released, RoutingStrategies.Tunnel, true) |> ignore
 
         let attached = EventHandler<VisualTreeAttachmentEventArgs>(fun _ _ -> attach ())
         let detached = EventHandler<VisualTreeAttachmentEventArgs>(fun _ _ -> detach ())

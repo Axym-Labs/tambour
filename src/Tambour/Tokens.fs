@@ -91,7 +91,7 @@ module Height =
     [<Literal>]
     let thumbnail = 96.0
 
-/// The widths of the file list, a grid column's bounds, a row's label, and the figure list.
+/// The widths of the file list, a grid column's bounds, a row's label, the figure list, and Find action.
 module Width =
     [<Literal>]
     let files = 224.0
@@ -103,6 +103,8 @@ module Width =
     let label = 48.0
     [<Literal>]
     let figures = 184.0
+    [<Literal>]
+    let find = 560.0
 
 /// Corner radii.
 module Radius =
