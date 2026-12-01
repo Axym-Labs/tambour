@@ -22,6 +22,12 @@ Ctrl+Enter runs the script in a worker process, and the figure zooms, pans, read
 pointer and shows a live figure's controls. Export writes PNG, PDF or SVG through Marey's own
 backends, never through a capture of the window.
 
+**The figure list** beside the figure keeps every figure each run drew, newest first, as PyCharm's
+Plots window does. The last run's figures are live; an earlier one shows as the picture it drew,
+fitted to the pane or at its own size. Up and Down move through the list, Delete takes one off,
+and a figure's image saves or copies from the list or the Figure menu. A run that draws a figure
+exactly as before replaces its last picture rather than adding another.
+
 **The editor** checks the script as it is typed, with completion, tooltips, the call's overloads
 and renaming. A column plotted under the wrong unit is a compile error, underlined where it
 happens. Where Marey can tell what a call is missing, such as `Chart.lineIn t x` without the
@@ -29,7 +35,10 @@ witnesses of its units, Ctrl+. or the right button on the call offers the fix. C
 (completion) and F2 (renaming) are Edit menu commands like any other, so their keys can be changed
 in Preferences → Keyboard shortcuts. Ctrl+click or F12 on a name goes to its definition. A
 definition in Marey or FSharp.Core opens read-only in a tab above the script, from the source the
-app carries at the commit it was built from. Alt+Left goes back.
+app carries at the commit it was built from. Alt+Left goes back. Ctrl+/ comments lines out and back in. PyCharm's keys
+work beside Tambour's where they clash with none: Shift+F10 and Ctrl+F5 run, Ctrl+F2 cancels,
+Alt+Enter, Shift+F6, Ctrl+B and Ctrl+Alt+Left as above, and Alt+1, Alt+4 and Alt+6 show the
+files, the output and the problems.
 
 **GUI actions** (title, labels, log axis, domain, theme, legend, colour, facet, fit, a layer)
 edit the script rather than the figure. An action, a fix and typed text share one history, so
