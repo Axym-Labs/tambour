@@ -98,6 +98,9 @@ icon, the `application/x-tambour` file type and a thumbnailer under `~/.local/sh
 (`$XDG_DATA_HOME`), where they are missing or differ. A `.tambour` then opens in
 Tambour from the file manager and shows its figure as a thumbnail, and a Wayland shell shows the
 window under Tambour's icon.
+Until that first start the app menu has no Tambour: `tambour --register` writes the same files
+without opening a window, and says where. A version unpacked to a new directory points them at
+itself at its own first start, or with its own `--register`.
 
 On a Wayland desktop the app draws through XWayland, which reports no scaling per screen. At start
 it asks the compositor and X11 for each screen and sets `AVALONIA_SCREEN_SCALE_FACTORS` from them,

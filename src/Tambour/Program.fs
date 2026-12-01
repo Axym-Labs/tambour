@@ -4,7 +4,7 @@ open System.Runtime.CompilerServices
 open Avalonia
 open Avalonia.Controls
 
-let private usage = "usage: tambour [<script or folder> | --self-check | --check-pane [--scaling <s>] | --check-analysis <script> | --check-package | --check-scaling | --thumbnail <bundle> <png> [<size>] | --worker <socket> <app pid> | --analysis <socket> <app pid>]"
+let private usage = "usage: tambour [<script or folder> | --self-check | --check-pane [--scaling <s>] | --check-analysis <script> | --check-package | --check-scaling | --register | --thumbnail <bundle> <png> [<size>] | --worker <socket> <app pid> | --analysis <socket> <app pid>]"
 
 // Each role is its own method, kept out of `main`, so that starting one loads only what that role
 // touches: .NET loads an assembly when a method that names it is compiled, and the worker never
@@ -80,6 +80,24 @@ let private thumbnail (bundle: string) (out: string) (size: int option) =
 
         0
 
+/// The desktop entry, icon and file type written now, without the window a start writes them from:
+/// for an install that has not been started yet, whose app menu has no Tambour until it is. On
+/// Windows what Preferences → *Open .tambour files with Tambour* does. 0 where written.
+[<MethodImpl(MethodImplOptions.NoInlining)>]
+let private register () =
+    match Association.register (Association.icon ()) with
+    | Ok what ->
+        printfn "%s" what
+
+        if System.OperatingSystem.IsLinux() then
+            let entry = System.IO.Path.Combine(Association.dataDirectory (), "applications", "tambour.desktop")
+            printfn "Tambour is in the app menu, from %s, starting %s." entry (Association.executable ())
+
+        0
+    | Error why ->
+        eprintfn "tambour --register: %s" why
+        1
+
 [<MethodImpl(MethodImplOptions.NoInlining)>]
 let private checkAnalysis (script: string) = AnalysisCheck.run script
 
@@ -115,6 +133,7 @@ let main argv =
     | [| "--check-analysis"; script |] -> checkAnalysis script
     | [| "--check-package" |] -> checkPackage ()
     | [| "--check-scaling" |] -> checkScaling ()
+    | [| "--register" |] -> register ()
     | [| "--thumbnail"; bundle; out |] -> thumbnail bundle out None
     | [| "--thumbnail"; bundle; out; size |] when fst (System.Int32.TryParse size) -> thumbnail bundle out (Some(int size))
     | [| "--check-pane"; "--scaling"; s |] when fst (System.Double.TryParse(s, System.Globalization.CultureInfo.InvariantCulture)) ->

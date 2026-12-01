@@ -52,6 +52,29 @@ let ``the association is written again only where it differs`` () =
     Assert.Equal<byte[]>([| 2uy |], File.ReadAllBytes(Path.Combine(data, "icons/hicolor/256x256/apps/tambour.png")))
     Assert.Equal(written, File.GetLastWriteTimeUtc(Path.Combine(data, "mime/packages/tambour.xml")))
 
+/// `--register`, for an install not started yet: the same files under `$XDG_DATA_HOME`, without a
+/// window, the executable that ran it named.
+[<Fact>]
+let ``--register writes the association under the data directory without a window`` () =
+    if System.OperatingSystem.IsLinux() then
+        let data = (Directory.CreateTempSubdirectory "tambour-data").FullName
+        let before = System.Environment.GetEnvironmentVariable "XDG_DATA_HOME"
+        System.Environment.SetEnvironmentVariable("XDG_DATA_HOME", data)
+
+        try
+            Assert.Equal(0, Program.main [| "--register" |])
+        finally
+            System.Environment.SetEnvironmentVariable("XDG_DATA_HOME", before)
+
+        for f in Association.linuxFiles do
+            Assert.True(File.Exists(Path.Combine(data, f)), f)
+
+        let desktop = File.ReadAllText(Path.Combine(data, "applications/tambour.desktop"))
+        Assert.Contains($"Exec=\"{Association.executable ()}\" %%f", desktop)
+        let icon = File.ReadAllBytes(Path.Combine(data, "icons/hicolor/256x256/apps/tambour.png"))
+        Assert.Equal<byte[]>([| 137uy; 80uy; 78uy; 71uy |], icon[..3])
+        Assert.Equal<byte[]>(Association.icon (), icon)
+
 [<Fact>]
 let ``the thumbnailer writes a bundle's figure at the size asked, and fails on one without`` () =
     TestPaths.useScratchCache ()
