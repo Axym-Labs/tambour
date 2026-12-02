@@ -17,22 +17,48 @@ installed, and its packages are on the Releases page.
 
 ## What it does
 
-**Script and figure.** An F# script sits on the left and its figure on the right. F5 or
-Ctrl+Enter runs the script in a worker process, and the figure zooms, pans, reads out under the
-pointer and shows a live figure's controls. Export writes PNG, PDF or SVG through Marey's own
-backends, never through a capture of the window.
+**Script and figure.** An F# script sits on the left and its figure on the right. Shift+F10 runs
+the script in a worker process, and the figure zooms, pans, reads out under the
+pointer and shows a live figure's controls. File → Export figure… writes PNG, PDF or SVG, the
+format the save dialog's file type, through Marey's own backends, never through a capture of the
+window.
+
+**The window** is laid out as PyCharm's: the menus behind ☰ at the left of the toolbar (Alt and a
+menu's letter opens it; View → Main menu as a bar puts them back in a bar), and at its right the
+script that runs with Run and Stop, Find action and the preferences. The status bar begins with
+where you are: the workspace, the script, the figure on screen. Stripes of tool window buttons
+along the edges open the files (Alt+1), the output (Alt+4), the problems (Alt+6) and the figure
+list, each closing again on a second press.
+
+**The figure list** beside the figure keeps every figure each run drew, newest first, as PyCharm's
+Plots window does. The last run's figures are live; an earlier one shows as the picture it drew,
+fitted to the pane or at its own size. Up and Down move through the list, Delete takes one off,
+and a figure's image saves or copies from the list or the Figure menu. A run that draws a figure
+exactly as before replaces its last picture rather than adding another.
 
 **The editor** checks the script as it is typed, with completion, tooltips, the call's overloads
 and renaming. A column plotted under the wrong unit is a compile error, underlined where it
 happens. Where Marey can tell what a call is missing, such as `Chart.lineIn t x` without the
-witnesses of its units, Ctrl+. or the right button on the call offers the fix. Ctrl+., Ctrl+Space
-(completion) and F2 (renaming) are Edit menu commands like any other, so their keys can be changed
-in Preferences → Keyboard shortcuts. Ctrl+click or F12 on a name goes to its definition. A
-definition in Marey or FSharp.Core opens read-only in a tab above the script, from the source the
-app carries at the commit it was built from. Alt+Left goes back.
+witnesses of its units, Alt+Enter or the right button on the call offers the fix. Alt+Enter,
+Ctrl+Space (completion) and Shift+F6 (renaming) are Edit menu commands like any other, so their keys
+can be changed in Preferences → Keyboard shortcuts. Ctrl+click or Ctrl+B on a name goes to its
+definition. A definition in Marey or FSharp.Core opens read-only in a tab above the script, from the
+source the app carries at the commit it was built from. Ctrl+Alt+Left goes back. Ctrl+/ comments
+lines out and back in.
 
-**GUI actions** (title, labels, log axis, domain, theme, legend, colour, facet, fit, a layer)
-edit the script rather than the figure. An action, a fix and typed text share one history, so
+**Keys** are PyCharm's by default: Shift+F10 runs, Ctrl+F2 stops, Ctrl+F4 closes a tab, Ctrl+Alt+S
+opens the preferences, Alt+1, Alt+4 and Alt+6 show the files, the output and the problems, and
+Ctrl+Shift+F12 gives the figure the window. A key PyCharm spends on something Tambour does not have
+yet (Ctrl+W, Ctrl+E, Ctrl+Y) does nothing rather than something else. **Find action** (Ctrl+Shift+A, or
+Shift twice; F1 in Tambour's keymap) finds any command by its name, or by PyCharm's name for it,
+with its menu and keys, and does it on Enter. Tambour's own
+keymap (F5 runs, Ctrl+W closes, F2, F12, Ctrl+.) is one choice away in Preferences → Keyboard
+shortcuts, with PyCharm's free keys as second keys in it.
+
+**GUI actions** (title, labels, a log, logit or asinh y axis, time on the x axis, domain, theme,
+legend, colour, the colour axis's log and colorbar, facet, fit, a layer, rasterised layers)
+edit the script rather than the figure. They are in the row above the figure, its ⋯ menu, the
+Figure menu and Find action. An action, a fix and typed text share one history, so
 Ctrl+Z takes back each in turn.
 
 **Tables.** A table is a grid of typed columns, each with a name and a unit, imported from CSV or

@@ -135,13 +135,22 @@ type private Worker(send: Reply -> unit, flush: unit -> unit) =
     let mutable size = Live.DefaultSize
 
     /// A figure laid out at the current size: its first state and its scene.
-    let layOut (index: int) (found: Evaluation.Found) =
-        let state = Live.initAt size found.Live
+    let layOutAt (at: Extent<px>) (index: int) (found: Evaluation.Found) =
+        let state = Live.initAt at found.Live
         { Index = index
           Live = found.Live
           State = state
           Scene = Live.scene found.Live state
           Readout = None }
+
+    let layOut index found = layOutAt size index found
+
+    /// The size the figure list's pictures are laid out at: the pane's width, in the shape of
+    /// 16:10, whatever the pane's height, so a tall pane or one squeezed while hidden does not
+    /// leave a sliver in the list; 640 × 400 when the pane is narrower than a figure reads at.
+    let pictureSize () : Extent<px> =
+        let width = if float size.Width >= 480.0 then float size.Width else 640.0
+        { Width = width * 1.0<px>; Height = width / 1.6 * 1.0<px> }
 
     let present (s: Shown) =
         send (Reply.Controls(controlsOf s.Index s.Live s.State))
@@ -173,6 +182,24 @@ type private Worker(send: Reply -> unit, flush: unit -> unit) =
         Wire.encodePatchWith measurer (Scene.diff node node) |> ignore
         session <- Some s
         send (Reply.Ready { Elapsed = sinceStart (); Heap = GC.GetTotalMemory true })
+
+    /// Every figure of the run just made, as it first draws, after the one on screen has gone,
+    /// each laid out at the list's size; where that is the pane's own, the one on screen is the
+    /// bytes already sent. A figure that throws while laid out is left out, as it would fail
+    /// when selected.
+    let snapshots (shown: Shown) (shownBytes: byte[]) =
+        let at = pictureSize ()
+
+        figures
+        |> List.iteri (fun i found ->
+            if i = shown.Index && at = size then
+                send (Reply.Snapshot(frameOf shown shownBytes))
+            else
+                try
+                    let s = layOutAt at i found
+                    send (Reply.Snapshot(frameOf s (Wire.encodeWith measurer s.Scene)))
+                with _ ->
+                    ())
 
     let evaluate (m: Evaluate) (s: Evaluation.Session) =
         let run = s.Run(m.Text, m.Path)
@@ -221,6 +248,7 @@ type private Worker(send: Reply -> unit, flush: unit -> unit) =
             | Some s, Some bytes ->
                 send (Reply.Controls(controlsOf s.Index s.Live s.State))
                 send (Reply.Scene(frameOf s bytes))
+                snapshots s bytes
             | _ -> ()
         | Ok _ -> evaluated false run.Exception run.Diagnostics timings run.Prelude
 

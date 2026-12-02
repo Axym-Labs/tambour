@@ -82,6 +82,20 @@ type App() =
         let bare = Style(fun x -> x.OfType<TabControl>().Class("bare").Template().OfType<Avalonia.Controls.Presenters.ItemsPresenter>())
         bare.Setters.Add(Setter(Visual.IsVisibleProperty, false))
         this.Styles.Add bare
+        // The figure list's chosen entry in the subtle accent of the theme, as PyCharm marks a
+        // chosen thumbnail, rather than Fluent's full accent.
+        for variant, look in [ ThemeVariant.Light, Palette.light; ThemeVariant.Dark, Palette.dark ] do
+            let colours = ResourceDictionary()
+            colours.["TambourChosen"] <- Avalonia.Media.SolidColorBrush look.Roles.AccentSubtle
+            this.Resources.ThemeDictionaries.[variant] <- colours
+
+        let chosen =
+            Style(fun x ->
+                x.OfType<ListBox>().Class("figures").Descendant().OfType<ListBoxItem>().Class(":selected").Template()
+                    .OfType<Avalonia.Controls.Presenters.ContentPresenter>().Name("PART_ContentPresenter"))
+
+        chosen.Setters.Add(Setter(Avalonia.Controls.Presenters.ContentPresenter.BackgroundProperty, Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension "TambourChosen"))
+        this.Styles.Add chosen
         // Every window, the main one, Preferences and the dialogs, under the app's icon.
         let icon = Style(fun x -> x.Is<Window>())
         icon.Setters.Add(Setter(Window.IconProperty, WindowIcon(Platform.AssetLoader.Open(Uri "avares://tambour/Assets/tambour.png"))))

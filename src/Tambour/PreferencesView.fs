@@ -21,6 +21,8 @@ type Shortcut =
     { Menu: string
       Header: string
       Keys: string list
+      /// Its keys in PyCharm's keymap.
+      PyCharmKeys: string list
       InGrid: bool
       InEditor: bool }
 
@@ -31,12 +33,15 @@ type ProjectPage =
       Skia: Tambour.Protocol.SkiaSettings
       Set: Tambour.Protocol.SkiaSettings -> unit }
 
-/// A command's keys now: as the user changed them, or its own.
+/// A command's keys now: as the user changed them, or the keymap's.
 let keysOf (preferences: Preferences.Preferences) (s: Shortcut) =
     match preferences.Keys.TryFind s.Header with
     | Some "" -> []
     | Some k -> [ k ]
-    | None -> s.Keys
+    | None ->
+        match preferences.Keymap with
+        | Preferences.PyCharm -> s.PyCharmKeys
+        | Preferences.TambourKeys -> s.Keys
 
 /// A gesture as menus show it.
 /// A key as the platform writes it: "Ctrl+." for Ctrl+OemPeriod.
@@ -91,6 +96,7 @@ type PreferencesWindow(shortcuts: Shortcut list, openFile: string -> unit, proje
                                                 UncertaintyForm = next.UncertaintyForm
                                                 RecentKeep = next.RecentKeep
                                                 Keys = next.Keys
+                                                Keymap = next.Keymap
                                                 Theme = next.Theme }
                 with _ ->
                     ()
@@ -304,6 +310,19 @@ type PreferencesWindow(shortcuts: Shortcut list, openFile: string -> unit, proje
         reset.Click.Add(fun _ -> apply (fun p -> { p with Keys = Map.empty }); show ())
         DockPanel.SetDock(reset, Dock.Right)
         top.Children.Add reset
+        let keymaps = [ Preferences.PyCharm, "PyCharm"; Preferences.TambourKeys, "Tambour" ]
+        let keymap = ComboBox(Name = "keymap", ItemsSource = (keymaps |> List.map snd), SelectedItem = (keymaps |> List.find (fst >> (=) p.Keymap) |> snd), Margin = Thickness(0.0, 0.0, Tokens.Space.s2, 0.0))
+        ToolTip.SetTip(keymap, "Whose keys the commands take: PyCharm's, or Tambour's own; your changes below apply to either")
+
+        keymap.SelectionChanged.Add(fun _ ->
+            match keymaps |> List.tryFind (fun (_, shown) -> Object.Equals(keymap.SelectedItem, shown)) with
+            | Some(k, _) when k <> (current ()).Keymap ->
+                apply (fun p -> { p with Keymap = k })
+                show ()
+            | _ -> ())
+
+        DockPanel.SetDock(keymap, Dock.Left)
+        top.Children.Add keymap
         let search = TextBox(Name = "shortcut filter", PlaceholderText = "Filter by command or key", Text = filter, Margin = Thickness(0.0, 0.0, Tokens.Space.s2, 0.0))
         top.Children.Add search
         panel.Children.Add top

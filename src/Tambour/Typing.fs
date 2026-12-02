@@ -290,6 +290,64 @@ let outdent (text: string) (selectionStart: int) (selectionEnd: int) : Change =
           SelectionEnd = first + changed.Length
           Closer = -1 }
 
+/// Comment lines (Ctrl+/): every line the selection touches, or the caret's line, put behind `// `
+/// at the least indentation among them, or, where every one that is not blank already is, taken
+/// out from behind it. Blank lines are left as they are. With nothing selected the caret goes to
+/// the next line, as PyCharm's does, so that a run of lines is commented a key at a time.
+let comment (text: string) (selectionStart: int) (selectionEnd: int) : Change =
+    let s, e = selectionStart, selectionEnd
+    let first, last = linesOf text s e
+    let lines = text.Substring(first, last - first).Split('\n') |> Array.map (fun l -> l.TrimEnd('\r'))
+    let written = lines |> Array.filter (fun l -> l.Trim() <> "")
+    let commented (l: string) = l.TrimStart(' ').StartsWith "//"
+
+    let change =
+        if written.Length = 0 then
+            id
+        elif written |> Array.forall commented then
+            fun (l: string) ->
+                if l.Trim() = "" then
+                    l
+                else
+                    let at = leading l
+                    let past = if l.Length > at + 2 && l.[at + 2] = ' ' then at + 3 else at + 2
+                    l.Substring(0, at) + l.Substring past
+        else
+            let at = written |> Array.map leading |> Array.min
+            fun (l: string) -> if l.Trim() = "" then l else l.Substring(0, at) + "// " + l.Substring at
+
+    let changed = eachLine text first last change
+
+    if s = e then
+        let delimiter =
+            if last < text.Length && text.[last] = '\r' then 2
+            elif last < text.Length && text.[last] = '\n' then 1
+            else 0
+
+        let caret =
+            if delimiter = 0 then
+                // The last line: the caret stays on the text it was on.
+                max first (min (first + changed.Length) (s + changed.Length - (last - first)))
+            else
+                let next = last + delimiter
+                let ends = (let i = text.IndexOf('\n', next) in if i < 0 then text.Length else i)
+                let length = ends - next - (if ends > next && text.[ends - 1] = '\r' then 1 else 0)
+                first + changed.Length + delimiter + min (s - first) length
+
+        { Offset = first
+          Length = last - first
+          Text = changed
+          SelectionStart = caret
+          SelectionEnd = caret
+          Closer = -1 }
+    else
+        { Offset = first
+          Length = last - first
+          Text = changed
+          SelectionStart = first
+          SelectionEnd = first + changed.Length
+          Closer = -1 }
+
 /// Backspace, where it does more than take one character: in a line's indentation, back to the
 /// level before; right after an opener whose closer the editor put in, the closer with it (and
 /// inside `[| |]` or `{| |}`, the bars). Elsewhere nothing, and the editor takes one character.

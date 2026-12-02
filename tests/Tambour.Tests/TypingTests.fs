@@ -20,6 +20,8 @@ type Step =
     | ShiftTab
     | Backspace
     | Type of string
+    /// Comment lines, as Ctrl+/ asks of the editor.
+    | Comment
 
 /// A case: the text before, with `‸` for the caret or `«…»` for a selection; what is done; the
 /// text after, marked the same way.
@@ -94,7 +96,16 @@ let private cases: (string * string * Step list * string) list =
       "a quote in a string", "let s = \"ab‸cd\"", [ Type "\"" ], "let s = \"ab\"‸cd\""
       "a bracket before an identifier", "‸foo", [ Type "(" ], "(‸foo"
       "a bracket in a comment", "// see ‸", [ Type "(" ], "// see (‸"
-      "Enter between brackets put in", "let p = f ‸", [ Type "("; Enter ], "let p = f (\n    ‸\n)" ]
+      "Enter between brackets put in", "let p = f ‸", [ Type "("; Enter ], "let p = f (\n    ‸\n)"
+
+      // Comment lines: out at the least indentation, back in where all are, the caret on to the
+      // next line.
+      "a line commented", "let x = 1‸\nlet y = 2", [ Comment ], "// let x = 1\nlet y = 2‸"
+      "a line uncommented", "let w = 0\n// let x = 1‸", [ Comment ], "let w = 0\nlet x = 1‸"
+      "a run of lines, a key each", "‸a\nb\nc", [ Comment; Comment ], "// a\n// b\n‸c"
+      "selected lines at the least indentation", "«    a\n\n        b»", [ Comment ], "«    // a\n\n    //     b»"
+      "selected lines all commented", "«    // a\n    //b»", [ Comment ], "«    a\n    b»"
+      "some commented, some not", "«// a\nb»", [ Comment ], "«// // a\n// b»" ]
 
 /// The text without its marks, and the selection the marks stand for.
 let private unmark (marked: string) =
@@ -121,6 +132,9 @@ let private run (window: Window) (step: Step) =
     | Backspace -> press window Key.Back RawInputModifiers.None
     | Type text ->
         window.KeyTextInput text
+        Dispatcher.UIThread.RunJobs()
+    | Comment ->
+        (window.Content :?> ScriptEditor).Run EditorCommand.Comment
         Dispatcher.UIThread.RunJobs()
 
 /// One case in a fresh editor with no language service, the typing alone: what is wrong with it,

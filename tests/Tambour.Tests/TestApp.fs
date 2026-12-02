@@ -23,5 +23,16 @@ type TestApp =
             .UseSkia()
             .UseHeadless(AvaloniaHeadlessPlatformOptions(UseHeadlessDrawing = false))
 
+/// The keys the tests press are Tambour's own, as they were written against; a test of PyCharm's
+/// keymap, the app's default, chooses it itself. Set before each test, since a test of the
+/// preferences leaves the defaults in force.
+[<AttributeUsage(AttributeTargets.Assembly ||| AttributeTargets.Class ||| AttributeTargets.Method)>]
+type TambourKeysAttribute() =
+    inherit Xunit.v3.BeforeAfterTestAttribute()
+
+    override _.Before(_, _) =
+        Tambour.Preferences.Live.Current <- { Tambour.Preferences.Live.Current with Keymap = Tambour.Preferences.TambourKeys }
+
 [<assembly: AvaloniaTestApplication(typeof<TestApp>)>]
+[<assembly: TambourKeys>]
 do ()

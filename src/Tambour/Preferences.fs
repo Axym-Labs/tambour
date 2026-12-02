@@ -35,6 +35,16 @@ type Placement =
       Width: float
       Height: float
       Maximized: bool }
+/// Whose keys the commands take before the user's own changes: PyCharm's, or Tambour's own.
+type Keymap =
+    | PyCharm
+    | TambourKeys
+
+let keymapName =
+    function
+    | PyCharm -> "pycharm"
+    | TambourKeys -> "tambour"
+
 
 type Preferences =
     { Theme: Theme
@@ -51,6 +61,10 @@ type Preferences =
       FilesOpen: bool
       BottomOpen: bool
       ActionsOpen: bool
+      /// Whether the figure list beside the figure is shown.
+      FiguresOpen: bool
+      /// Whether the menus are a bar of their own rather than behind ☰, as PyCharm offers.
+      MenuBar: bool
       /// The editor's type size, in px.
       EditorSize: float
       /// Whether typing an opener puts in its closer.
@@ -66,7 +80,9 @@ type Preferences =
       UncertaintyForm: string
       /// How many opened files the recent list keeps.
       RecentKeep: int
-      /// Shortcuts changed from the app's own, by the command's name; an empty one takes the key away.
+      /// Whose keys the commands take: PyCharm's unless the user chose Tambour's.
+      Keymap: Keymap
+      /// Shortcuts changed from the keymap's, by the command's name; an empty one takes the key away.
       Keys: Map<string, string> }
 
 /// A new user's: the theme follows the system's, and nothing opened yet.
@@ -79,6 +95,8 @@ let defaults =
       FilesOpen = true
       BottomOpen = true
       ActionsOpen = true
+      FiguresOpen = true
+      MenuBar = false
       EditorSize = 14.0
       AutoClose = true
       Ligatures = true
@@ -86,6 +104,7 @@ let defaults =
       ExportFormat = "png"
       UncertaintyForm = "concise"
       RecentKeep = 10
+      Keymap = PyCharm
       Keys = Map.empty }
 
 /// The bounds a preference read from the file is held to.
@@ -170,6 +189,11 @@ let read (directory: string) : Preferences =
           FilesOpen = flag "files"
           BottomOpen = flag "bottom"
           ActionsOpen = flag "actions"
+          FiguresOpen = flag "figures"
+          MenuBar =
+            (match root.TryGetProperty "menuBar" with
+             | true, b -> b.ValueKind = JsonValueKind.True
+             | _ -> false)
           EditorSize = number "editorSize" defaults.EditorSize editorSizes
           AutoClose = flag "autoClose"
           Ligatures = flag "ligatures"
@@ -177,6 +201,10 @@ let read (directory: string) : Preferences =
           ExportFormat = format
           UncertaintyForm = uncertaintyForm
           RecentKeep = int (number "recentKeep" (float defaults.RecentKeep) (float (fst recentKeeps), float (snd recentKeeps)))
+          Keymap =
+            (match root.TryGetProperty "keymap" with
+             | true, k when k.ValueKind = JsonValueKind.String && k.GetString() = "tambour" -> TambourKeys
+             | _ -> PyCharm)
           Keys = keys }
     with _ ->
         defaults
@@ -203,6 +231,8 @@ let write (directory: string) (preferences: Preferences) =
               "files", box preferences.FilesOpen
               "bottom", box preferences.BottomOpen
               "actions", box preferences.ActionsOpen
+              "figures", box preferences.FiguresOpen
+              "menuBar", box preferences.MenuBar
               "editorSize", box preferences.EditorSize
               "autoClose", box preferences.AutoClose
               "ligatures", box preferences.Ligatures
@@ -210,6 +240,7 @@ let write (directory: string) (preferences: Preferences) =
               "exportFormat", box preferences.ExportFormat
               "uncertaintyForm", box preferences.UncertaintyForm
               "recentKeep", box preferences.RecentKeep
+              "keymap", box (keymapName preferences.Keymap)
               "keys", box (dict [ for KeyValue(k, v) in preferences.Keys -> k, v ])
               match preferences.Window with
               | Some w -> "window", box (dict [ "x", box w.X; "y", box w.Y; "width", box w.Width; "height", box w.Height; "maximized", box w.Maximized ])

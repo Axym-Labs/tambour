@@ -477,6 +477,8 @@ type EditorCommand =
     | ShowFixes
     /// Where the name at the caret is defined, as a Ctrl+click on it goes.
     | GoToDefinition
+    /// The selected lines, or the caret's, commented out with `//`, or back in.
+    | Comment
 
 /// The script editor: AvaloniaEdit with F# highlighting, the grammar's and the compiler's, in the
 /// colours of the app's light or dark theme, and what the language service says about the script.
@@ -1334,6 +1336,9 @@ type ScriptEditor() as this =
         | EditorCommand.Rename -> rename ()
         | EditorCommand.ShowFixes -> openFixes editor.CaretOffset false |> ignore
         | EditorCommand.GoToDefinition -> definitionAt editor.CaretOffset
+        | EditorCommand.Comment ->
+            let s, t = selection ()
+            apply (Typing.comment editor.Text s t)
 
     /// The key that shows the fixes, as a tooltip names it; empty where none does. The window
     /// sets it from its commands, whose keys the preferences change.

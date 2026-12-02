@@ -116,7 +116,7 @@ let ``an action writes the script, and the figure is run again`` () =
     pumpUntil 30.0 "a figure" (fun () -> not (isNull pane.Picture))
 
     let title () =
-        window.GetVisualDescendants().OfType<TextBox>().FirstOrDefault(fun t -> t.PlaceholderText = "title")
+        window.GetVisualDescendants().OfType<TextBox>().FirstOrDefault(fun t -> t.PlaceholderText = "Title")
 
     pumpUntil 30.0 "the actions" (fun () -> not (isNull (title ())) && (title ()).IsEnabled)
     let more = window.GetVisualDescendants().OfType<Button>().Single(fun b -> b.Name = "more actions")
@@ -160,6 +160,17 @@ let ``an action writes the script, and the figure is run again`` () =
     pumpUntil 30.0 "the figure run again" (fun () -> not (obj.ReferenceEquals(pane.Picture, shown)))
     window.KeyPress(Key.Y, RawInputModifiers.Control, PhysicalKey.Y, null)
     pumpUntil 10.0 "the action done again" (fun () -> editor.Text = titled)
+
+    // A scale from the menu: asinh, which under Marey.UnitsOfMeasure is named in full so that its
+    // width is a plain number, and the figure is run again with it.
+    let yScale = more.ContextMenu.Items.OfType<MenuItem>().Single(fun m -> string m.Header = "_Y scale")
+    let asinh = yScale.Items.OfType<MenuItem>().Single(fun m -> string m.Header = "_Asinh")
+    pumpUntil 30.0 "asinh offered" (fun () -> asinh.IsEnabled)
+    let titledPicture = pane.Picture
+    asinh.RaiseEvent(Avalonia.Interactivity.RoutedEventArgs MenuItem.ClickEvent)
+    pumpUntil 30.0 "the asinh written" (fun () -> editor.Text.Contains "          |> Marey.Chart.withYAsinh 1.0")
+    pumpUntil 30.0 "the figure run with it" (fun () -> not (obj.ReferenceEquals(pane.Picture, titledPicture)))
+    Assert.Contains(yScale.Items.OfType<MenuItem>(), fun m -> string m.Header = "Lo_git")
     window.Close()
 
 /// Every leaf of a menu, and its parents' leaves.
@@ -175,23 +186,34 @@ let rec private leaves (items: Collections.IEnumerable) : MenuItem list =
 /// the menus' side. A key and its menu entry then do the same, shown for the bottom panel.
 [<AvaloniaFact>]
 let ``every command is in a menu with its shortcut, and its keys do what the entry does`` () =
+    // In both keymaps: each key takes its command and no other.
+    for keymap in [ Preferences.PyCharm; Preferences.TambourKeys ] do
+        Preferences.Live.Current <- { Preferences.Live.Current with Keymap = keymap }
+        let window = new Shell.MainWindow("let x = 1\n")
+        window.Show()
+        Dispatcher.UIThread.RunJobs()
+        let menu = window.GetVisualDescendants().OfType<Menu>().Single()
+        let shown = leaves menu.Items
+
+        for c in Shell.commands do
+            match shown |> List.tryFind (fun m -> string m.Header = c.Header) with
+            | None -> failwith $"{c.Header} is in no menu"
+            | Some item ->
+                Assert.Equal(Shell.keymapKeys keymap c |> List.tryHead |> Option.toObj, item.InputGesture)
+
+                for g in Shell.keymapKeys keymap c do
+                    Assert.Equal(Some c.Header, Shell.commandFor g.Key g.KeyModifiers |> Option.map (fun c -> c.Header))
+
+        let keys = Shell.commands |> List.collect (Shell.keymapKeys keymap) |> List.map string
+        Assert.Equal<string list>(List.distinct keys, keys)
+        window.Close()
+
+    Preferences.Live.Current <- { Preferences.Live.Current with Keymap = Preferences.TambourKeys }
     let window = new Shell.MainWindow("let x = 1\n")
     window.Show()
     Dispatcher.UIThread.RunJobs()
     let menu = window.GetVisualDescendants().OfType<Menu>().Single()
     let shown = leaves menu.Items
-
-    for c in Shell.commands do
-        match shown |> List.tryFind (fun m -> string m.Header = c.Header) with
-        | None -> failwith $"{c.Header} is in no menu"
-        | Some item ->
-            Assert.Equal(Option.toObj c.Gesture, item.InputGesture)
-
-            for g in Option.toList c.Gesture @ c.Also do
-                Assert.Equal(Some c.Header, Shell.commandFor g.Key g.KeyModifiers |> Option.map (fun c -> c.Header))
-
-    let keys = Shell.commands |> List.collect (fun c -> Option.toList c.Gesture @ c.Also) |> List.map string
-    Assert.Equal<string list>(List.distinct keys, keys)
 
     let bottom () =
         window.GetVisualDescendants().OfType<TabControl>().Single(fun t -> t.Items.OfType<TabItem>().Any(fun i -> string i.Header = "Output"))
@@ -204,6 +226,117 @@ let ``every command is in a menu with its shortcut, and its keys do what the ent
     entry.RaiseEvent(Avalonia.Interactivity.RoutedEventArgs MenuItem.ClickEvent)
     Dispatcher.UIThread.RunJobs()
     Assert.True((bottom ()).IsVisible, "its menu entry left the bottom panel closed")
+    window.Close()
+
+/// PyCharm's keymap, the app's default: Shift+F10 runs and F5 does not; the tool windows' numbers
+/// show the output and the problems; Ctrl+J is PyCharm's and leaves the panel alone.
+[<AvaloniaFact>]
+let ``in PyCharm's keymap, PyCharm's keys run the script and show the tool windows`` () =
+    Preferences.Live.Current <- { Preferences.Live.Current with Keymap = Preferences.PyCharm }
+
+    try
+        let window = new Shell.MainWindow()
+        window.Show()
+        pumpUntil 60.0 "the workers' start" (fun () -> window.Started.IsCompleted)
+        let pane = window.GetVisualDescendants().OfType<FigurePane>().Single()
+        window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
+        Dispatcher.UIThread.RunJobs()
+        Assert.False(window.Workspaces.[0].Model.Running, "F5 ran the script in PyCharm's keymap")
+        window.KeyPress(Key.F10, RawInputModifiers.Shift, PhysicalKey.F10, null)
+        pumpUntil 30.0 "a figure" (fun () -> not (isNull pane.Picture))
+
+        let bottom () =
+            window.GetVisualDescendants().OfType<TabControl>().Single(fun t -> t.Items.OfType<TabItem>().Any(fun i -> string i.Header = "Output"))
+
+        window.KeyPress(Key.D4, RawInputModifiers.Alt, PhysicalKey.Digit4, null)
+        Dispatcher.UIThread.RunJobs()
+        Assert.Equal(1, (bottom ()).SelectedIndex)
+        window.KeyPress(Key.D6, RawInputModifiers.Alt, PhysicalKey.Digit6, null)
+        Dispatcher.UIThread.RunJobs()
+        Assert.Equal(0, (bottom ()).SelectedIndex)
+        window.KeyPress(Key.J, RawInputModifiers.Control, PhysicalKey.J, "j")
+        Dispatcher.UIThread.RunJobs()
+        Assert.True((bottom ()).IsVisible, "Ctrl+J hid the panel in PyCharm's keymap")
+
+        let tips = window.GetVisualDescendants().OfType<Control>() |> Seq.map (fun c -> string (ToolTip.GetTip c)) |> List.ofSeq
+        Assert.Contains("Full view (Ctrl+Shift+F12)", tips)
+
+        // As PyCharm's tool windows: Alt+4 on the output shown hides the panel, and its stripe's
+        // button shows it again; the toolbar runs and stops, finds actions and opens the
+        // preferences, and exports nothing.
+        window.KeyPress(Key.D4, RawInputModifiers.Alt, PhysicalKey.Digit4, null)
+        Dispatcher.UIThread.RunJobs()
+        window.KeyPress(Key.D4, RawInputModifiers.Alt, PhysicalKey.Digit4, null)
+        Dispatcher.UIThread.RunJobs()
+        Assert.False((bottom ()).IsVisible, "Alt+4 on the output shown left the panel open")
+        let stripe = window.GetVisualDescendants().OfType<Button>().First(fun b -> string (ToolTip.GetTip b) = "Output (Alt+4)")
+        stripe.RaiseEvent(Avalonia.Interactivity.RoutedEventArgs Button.ClickEvent)
+        Dispatcher.UIThread.RunJobs()
+        Assert.True((bottom ()).IsVisible && (bottom ()).SelectedIndex = 1, "the stripe's Output did not show the output")
+
+        for tip in [ "Run (Shift+F10)"; "Cancel (Ctrl+F2)"; "Find action (Ctrl+Shift+A)"; "Preferences (Ctrl+Alt+S)"; "Problems (Alt+6)"; "Figure list" ] do
+            Assert.Contains(tip, tips)
+
+        Assert.DoesNotContain(tips, fun t -> t.StartsWith "Export")
+
+        match Environment.GetEnvironmentVariable "TAMBOUR_CHECK_OUT" with
+        | null
+        | "" -> ()
+        | dir ->
+            let theme = App.Theme
+
+            for name, t in [ "pycharm-layout.png", Preferences.Light; "pycharm-layout-dark.png", Preferences.Dark ] do
+                App.Choose t
+                Dispatcher.UIThread.RunJobs()
+                window.CaptureRenderedFrame().Dispose()
+                use frame = window.CaptureRenderedFrame()
+                frame.Save(IO.Path.Combine(dir, name), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default)
+
+            App.Choose theme
+
+        window.Close()
+    finally
+        Preferences.Live.Current <- { Preferences.Live.Current with Keymap = Preferences.TambourKeys }
+
+/// PyCharm's main menu: one ☰ holding the menus, Alt and a menu's letter opening that menu; the
+/// menus as a bar again from View; and the breadcrumb in the status bar.
+[<AvaloniaFact>]
+let ``the menus sit behind ☰, open by their letters, and become a bar from View`` () =
+    let window = new Shell.MainWindow("open Marey.UnitsOfMeasure\nlet fig = Chart.lineIn U.second U.metre [| 0.0<s>; 1.0<s> |] [| 0.0<m>; 1.0<m> |]\n")
+    window.Show()
+    Dispatcher.UIThread.RunJobs()
+    let menu () = window.GetVisualDescendants().OfType<Menu>().Single()
+    let top () = (menu ()).Items.OfType<MenuItem>() |> List.ofSeq
+    Assert.Equal<string list>([ "main menu" ], top () |> List.map (fun m -> m.Name))
+    let main = (top ()).Head
+    Assert.Equal<string list>(Shell.menus, main.Items.OfType<MenuItem>() |> Seq.map (fun m -> string m.Header) |> List.ofSeq)
+    Assert.Equal(Some "F_igure", Shell.menuWithLetter Key.I)
+    Assert.Equal(Some "_File", Shell.menuWithLetter Key.F)
+    Assert.Equal<string list>(List.distinct (Shell.menus |> List.map (fun n -> n.[n.IndexOf '_' + 1 ..].Substring(0, 1).ToUpperInvariant())), Shell.menus |> List.map (fun n -> n.[n.IndexOf '_' + 1 ..].Substring(0, 1).ToUpperInvariant()))
+
+    window.KeyPress(Key.I, RawInputModifiers.Alt, PhysicalKey.I, "i")
+    Dispatcher.UIThread.RunJobs()
+    Assert.True(main.IsSubMenuOpen, "Alt+I did not open the main menu")
+    let figure = main.Items.OfType<MenuItem>().Single(fun m -> string m.Header = "F_igure")
+    Assert.True(figure.IsSubMenuOpen, "Alt+I did not open the Figure menu")
+    main.Close()
+    Dispatcher.UIThread.RunJobs()
+
+    // The breadcrumb: the script, then the figure once a run binds it.
+    let crumbs () = window.GetVisualDescendants().OfType<TextBlock>() |> Seq.map (fun t -> t.Text) |> List.ofSeq
+    Assert.Contains("untitled", crumbs ())
+    pumpUntil 60.0 "the workers' start" (fun () -> window.Started.IsCompleted)
+    window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
+    pumpUntil 30.0 "the figure in the breadcrumb" (fun () -> Shell.breadcrumb window.Workspaces.[0].Model = [ "untitled"; "fig" ])
+    Dispatcher.UIThread.RunJobs()
+    Assert.Contains("fig", crumbs ())
+
+    // As a bar, from View: the menus at the top, by their letters as before.
+    window.Workspaces.[0].Post Shell.ToggleMenuBar
+    Dispatcher.UIThread.RunJobs()
+    Assert.Equal<string list>(Shell.menus, top () |> List.map (fun m -> string m.Header))
+    window.Workspaces.[0].Post Shell.ToggleMenuBar
+    Dispatcher.UIThread.RunJobs()
     window.Close()
 
 /// A Marey call short of its witnesses offers its fix on Ctrl+., in its tooltip and its menu; the

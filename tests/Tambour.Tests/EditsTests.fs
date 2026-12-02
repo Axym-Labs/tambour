@@ -84,11 +84,15 @@ let private actionsFor (column: string) =
       ColorBy column
       Facet column
       Fit
-      AddLayer "GeomLine" ]
+      AddLayer "GeomLine"
+      ColorLog
+      ColorbarBelow
+      Rasterized 150.0
+      YAsinh 2.0 ]
 
 let private scripts = Path.Combine(AppContext.BaseDirectory, "scripts", "edits")
 
-/// Gate: the spike's harness, five scripts and eleven actions, each alone and all in sequence.
+/// Gate: the spike's harness, five scripts and every action, each alone and all in sequence.
 [<Fact>]
 let ``every action on the five scripts compiles as a file, draws, keeps its comments and settles`` () =
     evaluated <- 0
@@ -138,7 +142,50 @@ let ``every action on the five scripts compiles as a file, draws, keeps its comm
                 failures.Add $"{name}, every action in sequence: lost the comment {c}"
 
     Assert.True(failures.Count = 0, String.Join("\n", failures))
-    Assert.Equal(53, evaluated)
+    Assert.Equal(73, evaluated)
+
+/// A time axis wants instants and a logit axis probabilities, which the five scripts' metres and
+/// seconds are not, so Marey refuses them there: they are tried on a share over a month.
+[<Fact>]
+let ``a time x axis and a logit y axis edit a script of shares over dates, and a scale replaces a scale`` () =
+    let original =
+        """open System
+open Marey
+open Marey.UnitsOfMeasure
+
+let instants = Array.init 30 (fun d -> Time.ofDate (DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc)) + float d * 86400.0<s>)
+let share = Array.init 30 (fun d -> 0.05 + 0.03 * float d)
+
+let fig = Chart.lineIn U.second U.one instants share // shares, read daily
+"""
+
+    let edited =
+        [ YLog; XTime "Europe/Berlin"; YLogit; YAsinh 0.5; YLogit ]
+        |> List.fold (fun s a -> fst (apply "shares.fsx" "fig" a s)) original
+
+    log edited
+    Assert.Contains("|> Chart.withXTime (TimeZone.named \"Europe/Berlin\")", edited)
+    Assert.Contains("|> Chart.withYLogit", edited)
+    Assert.DoesNotContain("withYLog\n", edited + "\n")
+    Assert.DoesNotContain("withYAsinh", edited)
+    Assert.Contains("// shares, read daily", edited)
+    Assert.True(settlesTwice "shares.fsx" "fig" YLogit edited)
+    Assert.True(settlesTwice "shares.fsx" "fig" (XTime "utc") edited)
+
+    match evaluate "shares.fsx" edited with
+    | Error e -> failwith e
+    | Ok svg ->
+        let text = String.Join(" ", Regex.Matches(svg, ">([^<>]+)</text>") |> Seq.map (fun m -> m.Groups.[1].Value))
+        log text
+        // Weekly ticks on Berlin's days, and the logit's own.
+        Assert.Contains("2 9 16 23 30", text)
+        Assert.Contains("[Europe/Berlin]", text)
+        Assert.Contains("0.1 0.5 0.9", text)
+
+    // Under Marey.UnitsOfMeasure, asinh's width is a plain number only in Marey's own stage.
+    let asinh, _ = apply "shares.fsx" "fig" (YAsinh 0.5) original
+    Assert.Contains("|> Marey.Chart.withYAsinh 0.5", asinh)
+    Assert.True(Result.isOk (evaluate "shares-asinh.fsx" asinh))
 
 /// The composed scripts in plain `dotnet fsi`, with Marey referenced and nothing of the app's.
 [<Fact>]

@@ -189,7 +189,7 @@ module Sheet =
 
 /// The script the window opens with.
 let example =
-    """// Ctrl+Enter (or F5) runs the script; Escape cancels a run.
+    """// ▶ at the top right runs the script (Shift+F10), ■ stops it (Ctrl+F2).
 open Marey.UnitsOfMeasure
 
 let t = Array.init 100 (fun i -> float i * 0.05<s>)
@@ -258,6 +258,14 @@ let private topOf (env: Env) : TopLevel = TopLevel.GetTopLevel env.Host
 /// The most output kept, in characters; older text goes first.
 [<Literal>]
 let private MaxOutput = 200_000
+
+/// How soon a second Shift after the first opens Find action, in milliseconds.
+[<Literal>]
+let private DoubleShift = 400.0
+
+/// How many matches Find action shows.
+[<Literal>]
+let FindShown = 12
 
 /// A library's source, or a file beside the script, opened read-only by go to definition: where
 /// it is (in the sources the app carries, or on disk), its tab's name and tip, its text, and the
@@ -352,6 +360,16 @@ type Model =
       Bottom: float
       /// Whether the figure's actions are shown.
       ActionsOpen: bool
+      /// Every figure each run drew, newest first, and whether the list is shown beside the figure.
+      Gallery: Gallery.Gallery
+      FiguresOpen: bool
+      /// Whether the menus are a bar of their own rather than behind ☰.
+      MenuBar: bool
+      /// Whether an earlier run's picture is fitted to the pane rather than drawn at its own size.
+      FitImage: bool
+      /// Find action: what is typed while it is open, and the match chosen among those shown.
+      Finding: string option
+      FoundIndex: int
       /// How each table's columns are shown in its grid, by table name.
       Layouts: Map<string, GridLayout>
       /// Whether the right side takes the whole window.
@@ -444,6 +462,9 @@ type Msg =
     | Caret of line: int * column: int
     | ToggleBottom
     | ShowBottom of tab: int
+    /// A tab of the panel under the script shown, or the panel hidden where that tab is shown
+    /// already, as PyCharm's tool windows toggle.
+    | ToggleBottomTab of tab: int
     | ToggleActions
     | ToggleFullView
     | OpenPreferences
@@ -493,6 +514,33 @@ type Msg =
     /// Something to tell, shown where a GUI action's outcome is.
     | Note of string
     | Failed of exn
+    /// A figure of the last run drawn as a picture for the figure list.
+    | Snapshotted of Gallery.Entry
+    /// An entry of the figure list shown: the worker's figure for one of the last run, its
+    /// picture for an earlier one.
+    | ShowEntry of int
+    /// The entry before (-1) or after (1) the one shown.
+    | StepEntry of int
+    /// An entry taken off the list: one by id, or the one shown.
+    | DeleteEntry of int option
+    | ClearEntries
+    /// A figure's picture saved or copied: one by id, or the one shown as it is drawn now.
+    | SaveImage of int option
+    | SaveImageTo of path: string * png: byte[]
+    /// Every entry's picture written into a folder, as PyCharm's Save All Plots does.
+    | SaveAllImages
+    | SaveAllImagesTo of folder: string
+    | CopyImage of int option
+    | ToggleFigures
+    | ToggleMenuBar
+    | SetFit of bool
+    /// Find action: opened, typed into, a match chosen by a step, the chosen one done, closed.
+    | FindAction
+    | FindTyped of string
+    | FindStep of step: int * shown: int
+    /// A match done: its message, or none where it cannot be done now, and its name.
+    | FindRun of Msg option * name: string
+    | FindClose
     /// The workspace disposed: its loop stops and its subscriptions with it, so a closed tab no
     /// longer watches its file or the preferences.
     | Ended
@@ -512,7 +560,7 @@ let private keepPanes (model: Model) =
     | null -> ()
     | dir ->
         try
-            Preferences.write dir { Preferences.read dir with FilesOpen = model.FilesOpen; BottomOpen = model.BottomOpen; ActionsOpen = model.ActionsOpen }
+            Preferences.write dir { Preferences.read dir with FilesOpen = model.FilesOpen; BottomOpen = model.BottomOpen; ActionsOpen = model.ActionsOpen; FiguresOpen = model.FiguresOpen; MenuBar = model.MenuBar }
         with _ ->
             ()
 
@@ -563,6 +611,12 @@ let init (script: string) () : Model * Cmd<Msg> =
       BottomTab = 0
       Bottom = defaultBottom
       ActionsOpen = panes.ActionsOpen
+      Gallery = Gallery.empty
+      FiguresOpen = panes.FiguresOpen
+      MenuBar = panes.MenuBar
+      FitImage = true
+      Finding = None
+      FoundIndex = 0
       Layouts = Map.empty
       FullView = false
       Recent = []
@@ -574,6 +628,41 @@ let init (script: string) () : Model * Cmd<Msg> =
       Back = []
       SourceGoTo = None },
     Cmd.none
+
+/// The script's name, as its tab and the window's title show it.
+let scriptName (model: Model) = model.Path |> Option.map Path.GetFileName |> Option.defaultValue "untitled"
+
+/// The window's scaling, for pictures drawn as sharp as the pane draws.
+let private scalingOf (env: Env) =
+    match TopLevel.GetTopLevel env.Host with
+    | null -> 1.0
+    | top -> top.RenderScaling
+
+/// A figure's picture and a file name for it: an entry's as it first drew, or with none named, the
+/// one on screen as it is drawn now (the live figure zoomed or panned as the reader left it).
+let private imageOf (env: Env) (model: Model) (id: int option) : (string * byte[]) option =
+    let id = id |> Option.orElse model.Gallery.Viewing
+
+    match id |> Option.bind (fun id -> Gallery.tryFind id model.Gallery) with
+    | Some e when not (Gallery.isLive model.Gallery e && e.Figure = model.Selected && not (isNull model.Picture)) -> Some(Gallery.fileName e, e.Png)
+    | _ when isNull model.Picture -> None
+    | _ ->
+        let name =
+            match Array.tryItem model.Selected model.Figures with
+            | Some f ->
+                Gallery.fileName
+                    { Id = 0
+                      Run = 0
+                      Figure = model.Selected
+                      Name = f.Name
+                      Script = scriptName model
+                      At = DateTime.Now
+                      Width = 0.0
+                      Height = 0.0
+                      Png = [||] }
+            | None -> "figure.png"
+
+        Some(name, Gallery.render (scalingOf env) model.Picture.Extent model.Picture.Node)
 
 let private send (env: Env) (request: Request) : Cmd<Msg> =
     let go (r: Request) : Task<unit> =
@@ -629,6 +718,26 @@ let private pickSave (window: TopLevel) (title: string) (name: string) (extensio
 
         return Option.ofObj picked |> Option.bind (fun f -> Option.ofObj (f.TryGetLocalPath()))
     }
+
+/// Where an export goes, with PNG, PDF and SVG to choose from, the default first: the format is
+/// the chosen file's.
+let private pickExport (window: TopLevel) (name: string) (format: string) : Task<string option> =
+    task {
+        let kind (f: string) = FilePickerFileType(f.ToUpperInvariant(), Patterns = [| "*." + f |])
+        let kinds = format :: (List.ofArray exportFormats |> List.filter ((<>) format)) |> List.map kind
+
+        let! picked =
+            window.StorageProvider.SaveFilePickerAsync(
+                FilePickerSaveOptions(Title = "Export the figure", SuggestedFileName = name, DefaultExtension = format, FileTypeChoices = kinds, ShowOverwritePrompt = true)
+            )
+
+        return Option.ofObj picked |> Option.bind (fun f -> Option.ofObj (f.TryGetLocalPath()))
+    }
+
+/// The format an export's file asks for by its extension, or the default where it names none.
+let exportFormatOf (path: string) (fallback: string) =
+    let ext = Path.GetExtension(path).TrimStart('.').ToLowerInvariant()
+    if Array.contains ext exportFormats then ext else fallback
 
 /// The project's text settings, or the app's.
 let private skiaOf (model: Model) =
@@ -1035,6 +1144,7 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             let next =
                 { model with
                     Running = false
+                    Gallery = (if e.Ok then Gallery.startRun model.Gallery else model.Gallery)
                     Figures = e.Figures
                     Selected = e.Selected
                     Picture = (if e.Selected < 0 then null else model.Picture)
@@ -1057,6 +1167,34 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             | Ok p -> { model with Picture = p }, Cmd.none
             | Error e -> { model with Status = $"a patch did not decode: {e}" }, Cmd.none
         | Reply.Patch _ -> model, Cmd.none
+        | Reply.Snapshot frame ->
+            let run = model.Gallery.Run
+
+            let name =
+                model.Figures |> Array.tryItem frame.Figure |> Option.map (fun f -> f.Name) |> Option.defaultValue $"figure {frame.Figure + 1}"
+
+            let script = scriptName model
+            let scale = scalingOf env
+
+            let draw () =
+                Task.Run(fun () ->
+                    match Marey.Wire.decodeWith frame.Bytes with
+                    | Error e -> failwith $"a figure's picture did not decode: {e}"
+                    | Ok(node, _) ->
+                        let extent: Marey.Extent<Marey.px> = { Width = frame.Width * 1.0<Marey.px>; Height = frame.Height * 1.0<Marey.px> }
+
+                        ({ Id = 0
+                           Run = run
+                           Figure = frame.Figure
+                           Name = name
+                           Script = script
+                           At = DateTime.Now
+                           Width = frame.Width
+                           Height = frame.Height
+                           Png = Gallery.render scale extent node }
+                        : Gallery.Entry))
+
+            model, Cmd.OfTask.either draw () Snapshotted Failed
         | Reply.Controls c -> { model with Controls = c.Controls }, Cmd.none
         | Reply.Readout r -> { model with Readout = Some r }, Cmd.none
         | Reply.Output o -> { model with Output = appendOutput model o.Text }, Cmd.none
@@ -1100,9 +1238,95 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         | Reply.Placed located ->
             { model with Marks = Array.init (located.Values.Length / 2) (fun i -> Point(located.Values.[2 * i], located.Values.[2 * i + 1])) }, Cmd.none
     | Select index when index <> model.Selected && index >= 0 ->
-        let next = { model with Selected = index; Playing = Set.empty; Actions = [||] }
+        let next = { model with Selected = index; Playing = Set.empty; Actions = [||]; Gallery = { model.Gallery with Viewing = None } }
         next, Cmd.batch [ send env (Request.Select index); loadActions env next ]
+    | Select index when index >= 0 -> { model with Gallery = { model.Gallery with Viewing = None } }, Cmd.none
     | Select _ -> model, Cmd.none
+    | Snapshotted entry -> { model with Gallery = Gallery.add entry model.Gallery }, Cmd.none
+    | FindAction -> { model with Finding = Some(model.Finding |> Option.defaultValue ""); FoundIndex = 0 }, Cmd.none
+    | FindTyped text when model.Finding.IsSome -> { model with Finding = Some text; FoundIndex = 0 }, Cmd.none
+    | FindTyped _ -> model, Cmd.none
+    | FindStep(step, shown) -> { model with FoundIndex = (if shown = 0 then 0 else max 0 (min (shown - 1) (model.FoundIndex + step))) }, Cmd.none
+    | FindRun(Some msg, _) -> { model with Finding = None }, Cmd.ofMsg msg
+    | FindRun(None, name) -> { model with Status = $"{name} cannot be done now" }, Cmd.none
+    | FindClose -> { model with Finding = None }, Cmd.none
+    | ShowEntry id ->
+        match Gallery.tryFind id model.Gallery with
+        | Some e when Gallery.isLive model.Gallery e -> model, Cmd.ofMsg (Select e.Figure)
+        | Some _ -> { model with Gallery = { model.Gallery with Viewing = Some id } }, Cmd.none
+        | None -> model, Cmd.none
+    | StepEntry step ->
+        let entries = model.Gallery.Entries
+
+        let target =
+            match Gallery.shownIndex model.Selected model.Gallery with
+            | Some i -> List.tryItem (i + step) entries
+            | None -> List.tryHead entries
+
+        model, (target |> Option.map (fun e -> Cmd.ofMsg (ShowEntry e.Id)) |> Option.defaultValue Cmd.none)
+    | DeleteEntry id ->
+        let id =
+            match id with
+            | Some id -> Some id
+            | None -> Gallery.shownIndex model.Selected model.Gallery |> Option.map (fun i -> model.Gallery.Entries.[i].Id)
+
+        match id with
+        | None -> model, Cmd.none
+        | Some id ->
+            let gallery, next = Gallery.remove id model.Selected model.Gallery
+            { model with Gallery = gallery }, (next |> Option.map (fun e -> Cmd.ofMsg (ShowEntry e.Id)) |> Option.defaultValue Cmd.none)
+    | ClearEntries -> { model with Gallery = Gallery.clear model.Gallery }, Cmd.none
+    | SaveImage id ->
+        match imageOf env model id with
+        | None -> { model with Status = "there is no figure to save" }, Cmd.none
+        | Some(name, png) ->
+            model,
+            Cmd.OfTask.either
+                (fun () -> pickSave (topOf env) "Save the figure's image" name "png")
+                ()
+                (Option.map (fun path -> SaveImageTo(path, png)) >> Option.defaultValue Dismissed)
+                Failed
+    | SaveImageTo(path, png) ->
+        try
+            File.WriteAllBytes(path, png)
+            { model with Status = $"saved {Path.GetFileName path}" }, Cmd.none
+        with e ->
+            { model with Status = $"the image was not written: {e.Message}" }, Cmd.none
+    | SaveAllImages when model.Gallery.Entries.IsEmpty -> { model with Status = "there is no figure in the list to save" }, Cmd.none
+    | SaveAllImages ->
+        model,
+        Cmd.OfTask.either
+            (fun () ->
+                task {
+                    let! picked = (topOf env).StorageProvider.OpenFolderPickerAsync(FolderPickerOpenOptions(Title = "Save every figure's image into a folder"))
+                    return picked |> Seq.tryHead |> Option.bind (fun f -> Option.ofObj (f.TryGetLocalPath()))
+                })
+            ()
+            (Option.map SaveAllImagesTo >> Option.defaultValue Dismissed)
+            Failed
+    | SaveAllImagesTo folder ->
+        try
+            let written = Gallery.saveAll folder model.Gallery
+            { model with Status = $"saved {written.Length} images in {Path.GetFileName(Path.TrimEndingDirectorySeparator folder)}" }, Cmd.none
+        with e ->
+            { model with Status = $"the images were not all written: {e.Message}" }, Cmd.none
+    | CopyImage id ->
+        match imageOf env model id, (topOf env |> Option.ofObj |> Option.bind (fun t -> Option.ofObj t.Clipboard)) with
+        | Some(_, png), Some board ->
+            use stream = new MemoryStream(png)
+            let bitmap = new Avalonia.Media.Imaging.Bitmap(stream)
+            { model with Status = "copied the figure's image" }, Cmd.OfTask.attempt (fun () -> board.SetBitmapAsync bitmap) () Failed
+        | None, _ -> { model with Status = "there is no figure to copy" }, Cmd.none
+        | _, None -> { model with Status = "there is no clipboard to copy to" }, Cmd.none
+    | ToggleFigures ->
+        let next = { model with FiguresOpen = not model.FiguresOpen }
+        keepPanes next
+        next, Cmd.none
+    | SetFit fit -> { model with FitImage = fit }, Cmd.none
+    | ToggleMenuBar ->
+        let next = { model with MenuBar = not model.MenuBar }
+        keepPanes next
+        next, Cmd.none
     | Input input -> model, send env (Request.Live input)
     | SetControl(index, value) ->
         match Array.tryItem index model.Controls with
@@ -1416,9 +1640,9 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
 
         model,
         Cmd.OfTask.either
-            (fun () -> pickSave (topOf env) "Export the figure" name format)
+            (fun () -> pickExport (topOf env) name format)
             ()
-            (Option.map (fun path -> ExportTo(path, format, width, height)) >> Option.defaultValue Dismissed)
+            (Option.map (fun path -> ExportTo(path, exportFormatOf path format, width, height)) >> Option.defaultValue Dismissed)
             Failed
     | ExportTo(path, format, width, height) when not (isNull model.Picture) ->
         { model with Exporting = Some path; Status = $"exporting {Path.GetFileName path}…" },
@@ -1653,6 +1877,11 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         let next = { model with BottomOpen = true; BottomTab = tab }
         if not model.BottomOpen then keepPanes next
         next, Cmd.none
+    | ToggleBottomTab tab when model.BottomOpen && model.BottomTab = tab ->
+        let next = { model with BottomOpen = false }
+        keepPanes next
+        next, Cmd.none
+    | ToggleBottomTab tab -> model, Cmd.ofMsg (ShowBottom tab)
     | ToggleActions ->
         let next = { model with ActionsOpen = not model.ActionsOpen }
         keepPanes next
@@ -1934,6 +2163,14 @@ let private actionsView (model: Model) (dispatch: Msg -> unit) : IView =
         TextBox.create [
             TextBox.placeHolderText watermark
             TextBox.verticalContentAlignment VerticalAlignment.Center
+            // Quiet: no box, a hairline under it, the panel's small type; the figure is what is seen.
+            TextBox.minHeight Tokens.Height.controlSm
+            TextBox.height Tokens.Height.controlSm
+            TextBox.fontSize Tokens.Type.small
+            TextBox.padding (Thickness(Tokens.Space.s1, 0.0))
+            TextBox.background Brushes.Transparent
+            TextBox.borderThickness (Thickness(0.0, 0.0, 0.0, Tokens.border))
+            TextBox.borderBrush (SolidColorBrush model.Look.Roles.Faint)
             TextBox.isEnabled (enabled kind)
             TextBox.tip (tip kind)
             TextBox.text (model.Inputs.TryFind field |> Option.defaultValue "")
@@ -1955,6 +2192,12 @@ let private actionsView (model: Model) (dispatch: Msg -> unit) : IView =
             Button.content label
             Button.isEnabled (enabled kind)
             Button.tip (tip kind)
+            Button.height Tokens.Height.controlSm
+            Button.minHeight Tokens.Height.controlSm
+            Button.fontSize Tokens.Type.small
+            Button.padding (Thickness(Tokens.Space.s2, 0.0))
+            Button.background Brushes.Transparent
+            Button.verticalContentAlignment VerticalAlignment.Center
             Button.verticalAlignment VerticalAlignment.Center
             // Every render's handler, since it reads what is typed now.
             Button.onClick ((fun _ -> spec () |> Option.iter (Act >> dispatch)), SubPatchOptions.Always)
@@ -1964,7 +2207,13 @@ let private actionsView (model: Model) (dispatch: Msg -> unit) : IView =
     let menu kind (label: string) (items: string[]) : IView =
         ComboBox.create [
             ComboBox.placeholderText label
-            ComboBox.minWidth 120.0
+            ComboBox.minWidth 96.0
+            ComboBox.height Tokens.Height.controlSm
+            ComboBox.minHeight Tokens.Height.controlSm
+            ComboBox.fontSize Tokens.Type.small
+            ComboBox.padding (Thickness(Tokens.Space.s2, 0.0))
+            ComboBox.background Brushes.Transparent
+            ComboBox.borderThickness (Thickness 0.0)
             ComboBox.verticalAlignment VerticalAlignment.Center
             ComboBox.dataItems items
             ComboBox.selectedIndex -1
@@ -1991,28 +2240,45 @@ let private actionsView (model: Model) (dispatch: Msg -> unit) : IView =
                 ]
             ]
 
+        /// One entry that does its own action.
+        let entry kind (header: string) (text: string) : IView =
+            MenuItem.create [
+                MenuItem.header header
+                MenuItem.isEnabled (enabled kind)
+                MenuItem.tip (tip kind)
+                MenuItem.onClick ((fun _ -> spec kind text |> Option.iter (Act >> dispatch)), SubPatchOptions.Always)
+            ]
+
+        let group (header: string) (items: IView list) : IView =
+            MenuItem.create [ MenuItem.header header; MenuItem.viewItems items ]
+
+        // The zone this machine is in, by its id, where the id is one a script can name.
+        let here =
+            let id = TimeZoneInfo.Local.Id
+            if id.Contains "/" then [ entry "time x" id id ] else []
+
         Button.create [
             Button.name "more actions"
-            Button.width Tokens.Height.control
-            Button.height Tokens.Height.control
+            Button.width Tokens.Height.controlSm
+            Button.height Tokens.Height.controlSm
             Button.padding (Thickness 0.0)
             Button.verticalAlignment VerticalAlignment.Center
             Button.horizontalContentAlignment HorizontalAlignment.Center
             Button.verticalContentAlignment VerticalAlignment.Center
             Button.background Brushes.Transparent
-            Button.tip "More: legend, colour by, facet by, fit"
+            Button.tip "More: legend, colour by, facet by, fit, scales, time axis, colorbar"
             Button.contextMenu (
                 ContextMenu.create [
                     ContextMenu.viewItems [
                         choices "legend" "_Legend" placements
                         choices "colour by" "_Colour by" model.Columns
                         choices "facet" "_Facet by" model.Columns
-                        MenuItem.create [
-                            MenuItem.header "_Fit"
-                            MenuItem.isEnabled (enabled "fit")
-                            MenuItem.tip (tip "fit")
-                            MenuItem.onClick ((fun _ -> spec "fit" "" |> Option.iter (Act >> dispatch)), SubPatchOptions.Always)
-                        ]
+                        entry "fit" "_Fit" ""
+                        Separator.create []
+                        group "_Y scale" [ entry "log y" "_Log" ""; entry "logit y" "Lo_git" ""; entry "asinh y" "_Asinh" "" ]
+                        group "_Time on x" ([ entry "time x" "_UTC" "utc"; entry "time x" "_Local" "local" ] @ here)
+                        group "C_olour axis" [ entry "log colour" "_Log" ""; entry "colorbar below" "Colorbar _below" "" ]
+                        entry "rasterize" "_Rasterise layers" ""
                     ]
                 ]
             )
@@ -2048,39 +2314,26 @@ let private actionsView (model: Model) (dispatch: Msg -> unit) : IView =
     let note (text: string) : IView =
         TextBlock.create [ TextBlock.margin (Thickness Tokens.Space.s3); TextBlock.textWrapping TextWrapping.Wrap; TextBlock.foreground (SolidColorBrush model.Look.Dim); TextBlock.text text ]
 
-    /// A row's label, in the column of labels.
-    let rowLabel (text: string) : IView =
-        TextBlock.create [
-            TextBlock.width Tokens.Width.label
-            TextBlock.verticalAlignment VerticalAlignment.Center
-            TextBlock.foreground (SolidColorBrush model.Look.Dim)
-            TextBlock.text text
-        ]
-
-    let labelled (text: string) (field: IView) : IView =
-        DockPanel.create [
-            DockPanel.children [
-                Border.create [ Border.dock Dock.Left; Border.child (rowLabel text) ]
-                field
-            ]
-        ]
-
     match Array.tryItem model.Selected model.Figures with
     | Some f when f.Controls > 0 ->
         note "This figure is inside interact { }: it is shown and driven, but the actions edit plot { } blocks and Chart.* pipelines only."
     | Some _ ->
         let small (width: float) (child: IView) : IView = Border.create [ Border.width width; Border.child child ]
 
+        let dash : IView =
+            TextBlock.create [ TextBlock.text "–"; TextBlock.margin (Thickness(Tokens.Space.s1, 0.0)); TextBlock.fontSize Tokens.Type.small; TextBlock.verticalAlignment VerticalAlignment.Center; TextBlock.foreground (SolidColorBrush model.Look.Dim) ]
+
+        // Two quiet rows: what the figure says, then how its axes read. Each field names itself.
         StackPanel.create [
-            StackPanel.margin (Thickness Tokens.Space.s3)
-            StackPanel.spacing Tokens.Space.s2
+            StackPanel.margin (Thickness(Tokens.Space.s3, Tokens.Space.s1, Tokens.Space.s2, Tokens.Space.s1))
+            StackPanel.spacing Tokens.Space.s1
             StackPanel.children [
-                labelled "Title" (input "title" "title" "title" (spec "title"))
                 Grid.create [
-                    Grid.columnDefinitions $"*,{Tokens.Space.s3},*"
+                    Grid.columnDefinitions $"2*,{Tokens.Space.s3},*,{Tokens.Space.s3},*"
                     Grid.children [
-                        Border.create [ Grid.column 0; Border.child (labelled "x label" (input "x label" "x label" "x label" (spec "x label"))) ]
-                        Border.create [ Grid.column 2; Border.child (labelled "y label" (input "y label" "y label" "y label" (spec "y label"))) ]
+                        Border.create [ Grid.column 0; Border.child (input "title" "title" "Title" (spec "title")) ]
+                        Border.create [ Grid.column 2; Border.child (input "x label" "x label" "x label" (spec "x label")) ]
+                        Border.create [ Grid.column 4; Border.child (input "y label" "y label" "y label" (spec "y label")) ]
                     ]
                 ]
                 DockPanel.create [
@@ -2088,18 +2341,17 @@ let private actionsView (model: Model) (dispatch: Msg -> unit) : IView =
                         StackPanel.create [
                             StackPanel.dock Dock.Right
                             StackPanel.orientation Orientation.Horizontal
-                            StackPanel.spacing Tokens.Space.s2
+                            StackPanel.spacing Tokens.Space.s1
                             StackPanel.children [ menu "theme" "Theme" themes; menu "layer" "Add layer" geoms; more ]
                         ]
                         StackPanel.create [
                             StackPanel.orientation Orientation.Horizontal
-                            StackPanel.spacing Tokens.Space.s2
+                            StackPanel.spacing Tokens.Space.s1
                             StackPanel.children [
-                                rowLabel "y axis"
-                                button "log y" "Log" (fun () -> spec "log y" "")
-                                small (2.0 * Tokens.Height.control) (input "y domain" "lo" "from" domain)
-                                TextBlock.create [ TextBlock.text "–"; TextBlock.verticalAlignment VerticalAlignment.Center; TextBlock.foreground (SolidColorBrush model.Look.Dim) ]
-                                small (2.0 * Tokens.Height.control) (input "y domain" "hi" "to" domain)
+                                button "log y" "Log y" (fun () -> spec "log y" "")
+                                small (2.5 * Tokens.Height.control) (input "y domain" "lo" "y from" domain)
+                                dash
+                                small (2.5 * Tokens.Height.control) (input "y domain" "hi" "to" domain)
                             ]
                         ]
                     ]
@@ -2573,8 +2825,20 @@ type Command =
       /// and in the grid edits a cell).
       InEditor: bool }
 
+/// Whether a figure action can be done to the figure shown: the language service has said so.
+let private canAct (kind: string) (m: Model) =
+    m.Actions |> Array.exists (fun o -> o.Kind = kind && o.Outcome <> "refused")
+
+/// A figure action as a message: one with no text to type, or a choice made in the command's name.
+let private act kind (text: string) = Act { Kind = kind; Text = text; Lo = 0.0; Hi = 0.0 }
+
+/// This machine's time zone by its id, where the id is one a script can name.
+let private hereZone =
+    let id = TimeZoneInfo.Local.Id
+    if id.Contains "/" then Some id else None
+
 /// The menus, in the menu bar's order.
-let menus = [ "_File"; "_Edit"; "_Run"; "_Table"; "_View"; "_Help" ]
+let menus = [ "_File"; "_Edit"; "_Run"; "F_igure"; "_Table"; "_View"; "_Help" ]
 
 let commands: Command list =
     let always (_: Model) = true
@@ -2601,19 +2865,41 @@ let commands: Command list =
       c "_File" "_Duplicate script" "" [] DuplicateScript (fun m -> m.Path.IsSome)
       c "_File" "Dele_te script…" "" [] DeleteScript (fun m -> m.Path.IsSome)
       c "_File" "Reveal in file _manager" "" [] RevealScript (fun m -> m.Path.IsSome)
-      c "_File" "_Export figure…" "Ctrl+E" [] ChooseExport (fun m -> not (isNull m.Picture))
+      c "_File" "_Export figure…" "Ctrl+E" [] ChooseExport (fun m -> not (isNull m.Picture) && m.Gallery.Viewing.IsNone)
       c "_File" "Export as fo_lder…" "" [] ChooseExportFolder (fun m -> m.Project.IsSome)
       c "_File" "_Quit" "Ctrl+Q" [] Quit always
       c "_Edit" "_Undo" "Ctrl+Z" [] Undo (fun m -> not m.History.Done.IsEmpty)
       c "_Edit" "_Redo" "Ctrl+Y" [ "Ctrl+Shift+Z" ] Redo (fun m -> not m.History.Undone.IsEmpty)
       { c "_Edit" "_Complete" "Ctrl+Space" [] (AtCaret EditorCommand.Complete) always with InEditor = true }
-      { c "_Edit" "Re_name symbol…" "F2" [] (AtCaret EditorCommand.Rename) always with InEditor = true }
-      { c "_Edit" "Show _fixes" "Ctrl+OemPeriod" [] (AtCaret EditorCommand.ShowFixes) always with InEditor = true }
-      { c "_Edit" "Go to _definition" "F12" [] (AtCaret EditorCommand.GoToDefinition) always with InEditor = true }
-      c "_Edit" "Go _back" "Alt+Left" [] GoBack (fun m -> not m.Back.IsEmpty)
+      { c "_Edit" "Re_name symbol…" "F2" [ "Shift+F6" ] (AtCaret EditorCommand.Rename) always with InEditor = true }
+      { c "_Edit" "Show _fixes" "Ctrl+OemPeriod" [ "Alt+Enter" ] (AtCaret EditorCommand.ShowFixes) always with InEditor = true }
+      { c "_Edit" "Go to _definition" "F12" [ "Ctrl+B" ] (AtCaret EditorCommand.GoToDefinition) always with InEditor = true }
+      { c "_Edit" "Co_mment lines" "Ctrl+OemQuestion" [ "Ctrl+Divide" ] (AtCaret EditorCommand.Comment) always with InEditor = true }
+      c "_Edit" "Go _back" "Alt+Left" [ "Ctrl+Alt+Left" ] GoBack (fun m -> not m.Back.IsEmpty)
       c "_Edit" "_Preferences…" "Ctrl+OemComma" [] OpenPreferences always
-      c "_Run" "_Run" "F5" [ "Ctrl+Enter" ] Run always
-      c "_Run" "_Cancel" "Escape" [] Cancel (fun m -> m.Running || m.Exporting.IsSome || m.FullView)
+      c "_Run" "_Run" "F5" [ "Ctrl+Enter"; "Shift+F10"; "Ctrl+F5" ] Run always
+      c "_Run" "_Cancel" "Escape" [ "Ctrl+F2" ] Cancel (fun m -> m.Running || m.Exporting.IsSome || m.FullView)
+      c "F_igure" "_Previous figure" "" [] (StepEntry -1) (fun m -> not m.Gallery.Entries.IsEmpty)
+      c "F_igure" "_Next figure" "" [] (StepEntry 1) (fun m -> not m.Gallery.Entries.IsEmpty)
+      c "F_igure" "_Save figure image…" "" [] (SaveImage None) (fun m -> m.Gallery.Viewing.IsSome || not (isNull m.Picture))
+      c "F_igure" "_Copy figure image" "" [] (CopyImage None) (fun m -> m.Gallery.Viewing.IsSome || not (isNull m.Picture))
+      c "F_igure" "Save all _images…" "" [] SaveAllImages (fun m -> not m.Gallery.Entries.IsEmpty)
+      c "F_igure" "_Delete figure" "" [] (DeleteEntry None) (fun m -> (Gallery.shownIndex m.Selected m.Gallery).IsSome)
+      c "F_igure" "Delete _all figures" "" [] ClearEntries (fun m -> not m.Gallery.Entries.IsEmpty)
+      c "F_igure" "Zoom to _fit" "" [] (SetFit true) (fun m -> m.Gallery.Viewing.IsSome)
+      c "F_igure" "Ac_tual size" "" [] (SetFit false) (fun m -> m.Gallery.Viewing.IsSome)
+      // What the actions panel does, written into the script: here too, so Find action finds them.
+      c "F_igure" "Log y axis" "" [] (act "log y" "") (canAct "log y")
+      c "F_igure" "Logit y axis" "" [] (act "logit y" "") (canAct "logit y")
+      c "F_igure" "Asinh y axis" "" [] (act "asinh y" "") (canAct "asinh y")
+      c "F_igure" "Time on x axis, UTC" "" [] (act "time x" "utc") (canAct "time x")
+      c "F_igure" "Time on x axis, local" "" [] (act "time x" "local") (canAct "time x")
+      if hereZone.IsSome then
+          c "F_igure" $"Time on x axis, {hereZone.Value}" "" [] (act "time x" hereZone.Value) (canAct "time x")
+      c "F_igure" "Log colour axis" "" [] (act "log colour" "") (canAct "log colour")
+      c "F_igure" "Colorbar below" "" [] (act "colorbar below" "") (canAct "colorbar below")
+      c "F_igure" "Rasterise layers" "" [] (act "rasterize" "") (canAct "rasterize")
+      c "F_igure" "Fit to the data" "" [] (act "fit" "") (canAct "fit")
       c "_Table" "_New table" "Ctrl+T" [] NewTable always
       c "_Table" "_Import table…" "Ctrl+Shift+I" [] ChooseImport always
       c "_Table" "_Copy a table from another tab…" "" [] ChooseCopyTable always
@@ -2622,23 +2908,70 @@ let commands: Command list =
       c "_Table" "_Plot selected columns" "Ctrl+Shift+P" [] PlotSelected (fun m -> m.TableSelection.IsSome)
       for kind, header, keys in GridCommand.all do
           { c "_Table" header keys [] (Grid kind) (fun m -> m.Tab > 0) with InGrid = true }
-      c "_View" "_Problems" "Ctrl+Shift+M" [] (ShowBottom 0) always
-      c "_View" "_Output" "Ctrl+Shift+U" [] (ShowBottom 1) always
+      c "_View" "_Problems" "Ctrl+Shift+M" [ "Alt+D6" ] (ToggleBottomTab 0) always
+      c "_View" "_Output" "Ctrl+Shift+U" [ "Alt+D4" ] (ToggleBottomTab 1) always
       c "_View" "_Bottom panel" "Ctrl+J" [] ToggleBottom always
       c "_View" "_Actions" "Ctrl+Shift+A" [] ToggleActions always
-      c "_View" "_Files" "Ctrl+Shift+E" [] ToggleFiles (fun m -> m.Project.IsSome)
+      c "_View" "Figure _list" "" [] ToggleFigures always
+      c "_View" "_Main menu as a bar" "" [] ToggleMenuBar always
+      c "_View" "_Files" "Ctrl+Shift+E" [ "Alt+D1" ] ToggleFiles (fun m -> m.Project.IsSome)
       c "_View" "F_ull view" "Ctrl+Shift+F" [] ToggleFullView always
       c "_View" "_Next tab" "Ctrl+Tab" [] (CycleTab 1) always
       c "_View" "Pre_vious tab" "Ctrl+Shift+Tab" [] (CycleTab -1) always
       c "_View" "Move tab to a _new window" "" [] DetachTab always
+      c "_Help" "Find _action…" "F1" [] FindAction always
       c "_Help" "_About Tambour" "" [] About always ]
 
-/// A command's keys now: as the user changed them in the preferences, or its own.
+/// PyCharm's keys for the commands PyCharm has, as JetBrains' reference card for Windows and
+/// Linux gives them (Redo, Rerun and the tool windows' numbers as PyCharm has them besides); none
+/// where PyCharm gives the command's own key to something else and has none for it. A command not
+/// named keeps its own keys: Tambour's table, whose keys PyCharm spends on what Tambour has not.
+let pycharmKeys: Map<string, string list> =
+    Map.ofList
+        [ "_New script", [ "Ctrl+Alt+Shift+Insert" ]
+          "_Open…", []
+          "Save a_ll", []
+          "_Close tab", [ "Ctrl+F4" ]
+          "_Export figure…", []
+          "_Quit", []
+          "_Redo", [ "Ctrl+Shift+Z" ]
+          "Re_name symbol…", [ "Shift+F6" ]
+          "Show _fixes", [ "Alt+Enter" ]
+          "Go to _definition", [ "Ctrl+B" ]
+          "Go _back", [ "Ctrl+Alt+Left" ]
+          "_Preferences…", [ "Ctrl+Alt+S" ]
+          "_Run", [ "Shift+F10"; "Ctrl+F5" ]
+          "_Cancel", [ "Ctrl+F2" ]
+          "_Problems", [ "Alt+D6" ]
+          "_Output", [ "Alt+D4" ]
+          "_Bottom panel", []
+          "_Actions", []
+          "_Files", [ "Alt+D1" ]
+          "F_ull view", [ "Ctrl+Shift+F12" ]
+          "_Next tab", [ "Alt+Right"; "Ctrl+Tab" ]
+          "Pre_vious tab", [ "Alt+Left"; "Ctrl+Shift+Tab" ]
+          "Find _action…", [ "Ctrl+Shift+A" ] ]
+
+/// A command's keys in a keymap, before the user's changes: the shortcut first.
+let keymapKeys (keymap: Preferences.Keymap) (c: Command) : KeyGesture list =
+    match keymap, pycharmKeys.TryFind c.Header with
+    | Preferences.PyCharm, Some keys -> keys |> List.map KeyGesture.Parse
+    | _ -> Option.toList c.Gesture @ c.Also
+
+/// A command's keys now: as the user changed them in the preferences, or the keymap's.
 let gesturesOf (c: Command) =
     match Preferences.Live.Current.Keys.TryFind c.Header with
     | Some "" -> []
     | Some k -> (try [ KeyGesture.Parse k ] with _ -> [])
-    | None -> Option.toList c.Gesture @ c.Also
+    | None -> keymapKeys Preferences.Live.Current.Keymap c
+
+/// A tip with the command's shortcut now, as the menus show it: "Close tab (Ctrl+F4)".
+let tipOf (text: string) (header: string) =
+    match commands |> List.tryFind (fun c -> c.Header = header) |> Option.bind (gesturesOf >> List.tryHead) with
+    | Some g ->
+        let keys = g.ToString("p", null)
+        $"{text} ({keys})"
+    | None -> text
 
 /// The command a key and its modifiers take, if one does.
 let commandFor (key: Key) (modifiers: KeyModifiers) =
@@ -2646,6 +2979,75 @@ let commandFor (key: Key) (modifiers: KeyModifiers) =
     |> List.tryFind (fun c -> gesturesOf c |> List.exists (fun g -> g.Key = key && g.KeyModifiers = modifiers))
 
 let private commandNamed (header: string) = commands |> List.find (fun c -> c.Header = header)
+
+/// A command's name as read, without its access key's mark or its ellipsis.
+let plainName (header: string) = header.Replace("_", "").TrimEnd('…')
+
+/// Words a command is also found by: what PyCharm calls it, where that differs.
+let private alsoCalled =
+    Map.ofList
+        [ "_Preferences…", "settings options"
+          "_Cancel", "stop"
+          "_Run", "rerun execute"
+          "Show _fixes", "context actions intentions quick fix"
+          "Re_name symbol…", "refactor"
+          "Go to _definition", "declaration navigate"
+          "Go _back", "navigate back"
+          "_Close tab", "close editor"
+          "F_ull view", "hide all tool windows"
+          "Figure _list", "plots"
+          "_Delete figure", "close plot"
+          "Delete _all figures", "close all plots"
+          "Save all _images…", "save all plots"
+          "_Save figure image…", "save as image plot"
+          "_Copy figure image", "copy plot"
+          "_Problems", "tool window"
+          "_Output", "run tool window console"
+          "_Files", "project tool window"
+          "_Export figure…", "save plot pdf svg png"
+          "Co_mment lines", "line comment"
+          "Log y axis", "scale logarithmic"
+          "Logit y axis", "scale probability"
+          "Asinh y axis", "scale symlog signed"
+          "Time on x axis, UTC", "date calendar zone dates"
+          "Time on x axis, local", "date calendar zone dates"
+          "Log colour axis", "color scale colorbar norm logarithmic"
+          "Colorbar below", "colour color bar legend"
+          "Rasterise layers", "rasterize raster image vector pdf svg"
+          "Fit to the data", "fit curve regression" ]
+
+/// The commands a query finds, best first: those whose name begins with it, then those with a word
+/// that does, then those whose name, menu or other names hold it; every word of the query must be
+/// found. In the order of the menus within each kind.
+let matchingCommands (query: string) : Command list =
+    let words = query.Trim().ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries)
+    let index = commands |> List.mapi (fun i c -> c.Header, i) |> Map.ofList
+
+    let rank (c: Command) =
+        let name = (plainName c.Header).ToLowerInvariant()
+        let all = $"{name} {(plainName c.Menu).ToLowerInvariant()} {alsoCalled.TryFind c.Header |> Option.defaultValue String.Empty}"
+
+        if words.Length = 0 then Some 0
+        elif not (words |> Array.forall (fun w -> all.Contains w)) then None
+        elif name.StartsWith(String.Join(" ", words)) then Some 0
+        elif words |> Array.forall (fun w -> name.Split(' ') |> Array.exists (fun n -> n.StartsWith w)) then Some 1
+        else Some 2
+
+    commands
+    |> List.choose (fun c -> rank c |> Option.map (fun r -> r, index.[c.Header], c))
+    |> List.sortBy (fun (r, i, _) -> r, i)
+    |> List.map (fun (_, _, c) -> c)
+
+/// The menu whose access key a key is: `F` for `_File`, `I` for `F_igure`.
+let menuWithLetter (key: Key) =
+    menus
+    |> List.tryFind (fun name ->
+        match name.IndexOf '_' with
+        | i when i >= 0 && i + 1 < name.Length ->
+            match Enum.TryParse<Key>(string (Char.ToUpperInvariant name.[i + 1])) with
+            | true, k -> k = key
+            | _ -> false
+        | _ -> false)
 
 /// A small drawn icon: stroked in a colour, or a solid shape filled with it; faint while it
 /// cannot be taken.
@@ -2672,10 +3074,10 @@ let private icons =
           "_Cancel", ("M3.5,3.5 H12.5 V12.5 H3.5 Z", true)
           "_Undo", ("M5.5,3 L2,6.5 L5.5,10 M2,6.5 H10 A3.75,3.75 0 0 1 10,14 H7", false)
           "_Redo", ("M10.5,3 L14,6.5 L10.5,10 M14,6.5 H6 A3.75,3.75 0 0 0 6,14 H9", false)
-          "_Export figure…", ("M8,2 V10 M4.5,5.5 L8,2 L11.5,5.5 M2.5,10 V13.5 H13.5 V10", false) ]
+          "_Export figure…", ("M8,2 V10 M4.5,5.5 L8,2 L11.5,5.5 M2.5,10 V13.5 H13.5 V10", false)
+          "Find _action…", ("M7,2.5 A4.5,4.5 0 1 1 6.99,2.5 Z M10.25,10.25 L13.5,13.5", false)
+          "_Preferences…", ("M12.40,6.67 L14.34,6.55 L14.34,9.45 L12.40,9.33 L12.06,10.17 L13.50,11.46 L11.46,13.50 L10.17,12.06 L9.33,12.40 L9.45,14.34 L6.55,14.34 L6.67,12.40 L5.83,12.06 L4.54,13.50 L2.50,11.46 L3.94,10.17 L3.60,9.33 L1.66,9.45 L1.66,6.55 L3.60,6.67 L3.94,5.83 L2.50,4.54 L4.54,2.50 L5.83,3.94 L6.67,3.60 L6.55,1.66 L9.45,1.66 L9.33,3.60 L10.17,3.94 L11.46,2.50 L13.50,4.54 L12.06,5.83 Z M8,6 A2,2 0 1 1 7.99,6 Z", false) ]
 
-/// The script's name, as its tab and the window's title show it.
-let scriptName (model: Model) = model.Path |> Option.map Path.GetFileName |> Option.defaultValue "untitled"
 
 /// What a workspace holds that is not on disk, each named as the question before dropping it
 /// names it: the script, and each table changed, added or removed since it was last saved.
@@ -2712,6 +3114,47 @@ let title (model: Model) =
     | Some file -> $"{scriptName model} in {Path.GetFileName file}{mark} — Tambour"
     | None -> $"{scriptName model}{mark} — Tambour"
 
+/// The figure list's thumbnails, decoded once per picture and dropped with it.
+let private thumbnails = System.Runtime.CompilerServices.ConditionalWeakTable<byte[], Avalonia.Media.Imaging.Bitmap>()
+
+let private thumbnailOf (png: byte[]) =
+    thumbnails.GetValue(
+        png,
+        fun png ->
+            use stream = new MemoryStream(png)
+            // Twice the list's width, so it is sharp at a scaling of 2.
+            Avalonia.Media.Imaging.Bitmap.DecodeToWidth(stream, int (2.0 * Tokens.Width.figures), Avalonia.Media.Imaging.BitmapInterpolationMode.HighQuality)
+    )
+
+/// The earlier picture on screen, whole: one at a time, as only one is shown.
+let mutable private shownImage: (byte[] * Avalonia.Media.Imaging.Bitmap) option = None
+
+let private imageFor (png: byte[]) =
+    match shownImage with
+    | Some(p, b) when obj.ReferenceEquals(p, png) -> b
+    | _ ->
+        use stream = new MemoryStream(png)
+        let b = new Avalonia.Media.Imaging.Bitmap(stream)
+        shownImage <- Some(png, b)
+        b
+
+/// Where the reader is, as PyCharm's breadcrumb says it: the workspace where it has a name of its
+/// own, the script, and the figure on screen (an earlier one by its run).
+let breadcrumb (model: Model) : string list =
+    let workspace = workspaceName model
+    let script = scriptName model
+
+    let figure =
+        match model.Gallery.Viewing |> Option.bind (fun id -> Gallery.tryFind id model.Gallery) with
+        | Some e -> Some $"{e.Name}, run {e.Run}"
+        | None -> Array.tryItem model.Selected model.Figures |> Option.map (fun f -> f.Name)
+
+    [ if workspace <> script && workspace + ".fsx" <> script then workspace
+      script
+      match figure with
+      | Some f -> f
+      | None -> () ]
+
 let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
     let look = model.Look
     let brush (c: Color) = SolidColorBrush c
@@ -2738,57 +3181,74 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
             MenuItem.onClick ((fun _ -> dispatch (ChooseTheme theme)), SubPatchOptions.Always)
         ]
 
+    /// The menus, each a menu item: in the bar, or under ☰.
+    let menuItems : IView list =
+        [
+            for name in menus do
+                MenuItem.create [
+                    MenuItem.header name
+                    MenuItem.viewItems [
+                        for command in commands |> List.filter (fun c -> c.Menu = name) do
+                            match command.Msg with
+                            | Grid kind when kind = GridCommand.Copy || GridCommand.startsGroup kind -> Separator.create []
+                            | Act { Kind = "log y" } -> Separator.create []
+                            | _ -> ()
+
+                            menuItem command
+
+                            if command.Msg = ChooseOpen true then
+                                MenuItem.create [
+                                    MenuItem.header "Open _recent"
+                                    MenuItem.isEnabled (not model.Recent.IsEmpty)
+                                    MenuItem.viewItems [
+                                        for path in model.Recent do
+                                            MenuItem.create [
+                                                MenuItem.header path
+                                                // Gone from disk: shown, not taken.
+                                                MenuItem.isEnabled (File.Exists path || Directory.Exists path)
+                                                MenuItem.onClick ((fun _ -> dispatch (OpenTab path)), SubPatchOptions.Always)
+                                            ]
+                                        Separator.create []
+                                        MenuItem.create [
+                                            MenuItem.header "Remove _missing"
+                                            MenuItem.onClick ((fun _ -> dispatch (ForgetRecent true)), SubPatchOptions.Always)
+                                        ]
+                                        MenuItem.create [
+                                            MenuItem.header "_Clear"
+                                            MenuItem.onClick ((fun _ -> dispatch (ForgetRecent false)), SubPatchOptions.Always)
+                                        ]
+                                    ]
+                                ]
+                        if name = "_View" then
+                            Separator.create []
+                            MenuItem.create [
+                                MenuItem.header "_Theme"
+                                MenuItem.viewItems [
+                                    themeItem Preferences.Light "_Light"
+                                    themeItem Preferences.Dark "_Dark"
+                                    themeItem Preferences.FollowSystem "Follow _system"
+                                ]
+                            ]
+                    ]
+                ]
+        ]
+
     let menuBar =
         Menu.create [
             Menu.verticalAlignment VerticalAlignment.Center
-            Menu.viewItems [
-                for name in menus do
-                    MenuItem.create [
-                        MenuItem.header name
-                        MenuItem.viewItems [
-                            for command in commands |> List.filter (fun c -> c.Menu = name) do
-                                match command.Msg with
-                                | Grid kind when kind = GridCommand.Copy || GridCommand.startsGroup kind -> Separator.create []
-                                | _ -> ()
-
-                                menuItem command
-
-                                if command.Msg = ChooseOpen true then
-                                    MenuItem.create [
-                                        MenuItem.header "Open _recent"
-                                        MenuItem.isEnabled (not model.Recent.IsEmpty)
-                                        MenuItem.viewItems [
-                                            for path in model.Recent do
-                                                MenuItem.create [
-                                                    MenuItem.header path
-                                                    // Gone from disk: shown, not taken.
-                                                    MenuItem.isEnabled (File.Exists path || Directory.Exists path)
-                                                    MenuItem.onClick ((fun _ -> dispatch (OpenTab path)), SubPatchOptions.Always)
-                                                ]
-                                            Separator.create []
-                                            MenuItem.create [
-                                                MenuItem.header "Remove _missing"
-                                                MenuItem.onClick ((fun _ -> dispatch (ForgetRecent true)), SubPatchOptions.Always)
-                                            ]
-                                            MenuItem.create [
-                                                MenuItem.header "_Clear"
-                                                MenuItem.onClick ((fun _ -> dispatch (ForgetRecent false)), SubPatchOptions.Always)
-                                            ]
-                                        ]
-                                    ]
-                            if name = "_View" then
-                                Separator.create []
-                                MenuItem.create [
-                                    MenuItem.header "_Theme"
-                                    MenuItem.viewItems [
-                                        themeItem Preferences.Light "_Light"
-                                        themeItem Preferences.Dark "_Dark"
-                                        themeItem Preferences.FollowSystem "Follow _system"
-                                    ]
-                                ]
-                        ]
-                    ]
-            ]
+            Menu.viewItems (
+                if model.MenuBar then
+                    menuItems
+                else
+                    // PyCharm's main menu: one button that holds them all; Alt and a menu's
+                    // letter still opens that menu.
+                    [ MenuItem.create [
+                          MenuItem.name "main menu"
+                          MenuItem.header (icon look "M2.5,4 H13.5 M2.5,8 H13.5 M2.5,12 H13.5" false look.Text true)
+                          MenuItem.tip "Main menu"
+                          MenuItem.viewItems menuItems
+                      ] ]
+            )
         ]
 
     /// A command's button on the bar: its icon alone, or with a word beside it.
@@ -2827,16 +3287,34 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
             Button.onClick ((fun _ -> dispatch command.Msg), SubPatchOptions.Always)
         ]
 
-    let separator () : IView =
+    // One bar: the menus at its left; at its right what runs, Find action and the preferences.
+    /// The run widget, as PyCharm's main toolbar has it at its right: what runs, Run and Stop.
+    let runWidget : IView =
         Border.create [
-            Border.width Tokens.border
-            Border.height Tokens.Height.icon
-            Border.margin (Thickness(Tokens.Space.s1, 0.0))
+            Border.dock Dock.Right
             Border.verticalAlignment VerticalAlignment.Center
-            Border.background (brush look.Line)
+            Border.background (brush look.Roles.Hover)
+            Border.cornerRadius (CornerRadius Tokens.Radius.md)
+            Border.padding (Thickness(Tokens.Space.s3, 0.0, Tokens.Space.s1, 0.0))
+            Border.child (
+                StackPanel.create [
+                    StackPanel.orientation Orientation.Horizontal
+                    StackPanel.spacing Tokens.Space.s1
+                    StackPanel.children [
+                        TextBlock.create [
+                            TextBlock.text (scriptName model)
+                            TextBlock.verticalAlignment VerticalAlignment.Center
+                            TextBlock.margin (Thickness(0.0, 0.0, Tokens.Space.s2, 0.0))
+                            TextBlock.maxWidth Tokens.Width.files
+                            TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                        ]
+                        tool "_Run" None
+                        tool "_Cancel" None
+                    ]
+                ]
+            )
         ]
 
-    // One bar: the menus, then the commands most taken.
     let toolbar =
         Border.create [
             Border.dock Dock.Top
@@ -2845,45 +3323,41 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
             Border.borderBrush (brush look.Line)
             Border.borderThickness (Thickness(0.0, 0.0, 0.0, Tokens.border))
             Border.child (
-                StackPanel.create [
-                    StackPanel.orientation Orientation.Horizontal
-                    StackPanel.margin (Thickness(Tokens.Space.s2, 0.0))
-                    StackPanel.spacing Tokens.Space.s1
-                    StackPanel.children [
-                        menuBar
-                        separator ()
-                        tool "_Run" None
-                        tool "_Cancel" None
-                        separator ()
-                        tool "_Undo" None
-                        tool "_Redo" None
-                        separator ()
-                        tool "_Export figure…" (Some "Export")
-                        ComboBox.create [
-                            ComboBox.dataItems exportFormats
-                            ComboBox.verticalAlignment VerticalAlignment.Center
-                            ComboBox.tip "the format Export writes"
-                            ComboBox.selectedIndex (
-                                let format = model.Inputs.TryFind "export format" |> Option.defaultValue Preferences.Live.Current.ExportFormat
-                                exportFormats |> Array.tryFindIndex ((=) format) |> Option.defaultValue 0
-                            )
-                            ComboBox.onSelectedIndexChanged ((fun i -> if i >= 0 then dispatch (Typed("export format", exportFormats.[i]))), SubPatchOptions.Always)
+                DockPanel.create [
+                    DockPanel.margin (Thickness(Tokens.Space.s2, 0.0))
+                    DockPanel.children [
+                        // At the right, as in PyCharm: Find action, then the preferences.
+                        StackPanel.create [
+                            DockPanel.dock Dock.Right
+                            StackPanel.orientation Orientation.Horizontal
+                            StackPanel.spacing Tokens.Space.s1
+                            StackPanel.margin (Thickness(Tokens.Space.s2, 0.0, 0.0, 0.0))
+                            StackPanel.children [ tool "Find _action…" None; tool "_Preferences…" None ]
                         ]
-                        ComboBox.create [
-                            ComboBox.minWidth 140.0
-                            ComboBox.margin (Thickness(Tokens.Space.s2, 0.0, 0.0, 0.0))
-                            ComboBox.verticalAlignment VerticalAlignment.Center
-                            ComboBox.isVisible (model.Figures.Length > 1)
-                            ComboBox.tip "the figure shown"
-                            ComboBox.dataItems (model.Figures |> Array.map (fun f -> f.Name))
-                            ComboBox.selectedIndex model.Selected
-                            ComboBox.onSelectedIndexChanged (fun i -> dispatch (Select i))
-                        ]
-                        TextBlock.create [
-                            TextBlock.text model.ActionNote
-                            TextBlock.margin (Thickness(Tokens.Space.s2, 0.0, 0.0, 0.0))
-                            TextBlock.verticalAlignment VerticalAlignment.Center
-                            TextBlock.foreground (brush (if model.ActionNote.Contains "whole expression" || model.ActionNote.StartsWith "not done" then look.Warning else look.Dim))
+                        runWidget
+                        StackPanel.create [
+                            StackPanel.orientation Orientation.Horizontal
+                            StackPanel.spacing Tokens.Space.s1
+                            StackPanel.children [
+                                menuBar
+                                ComboBox.create [
+                                    ComboBox.minWidth 140.0
+                                    ComboBox.margin (Thickness(Tokens.Space.s2, 0.0, 0.0, 0.0))
+                                    ComboBox.verticalAlignment VerticalAlignment.Center
+                                    ComboBox.isVisible (model.Figures.Length > 1 && not model.FiguresOpen)
+                                    ComboBox.tip "the figure shown"
+                                    ComboBox.dataItems (model.Figures |> Array.map (fun f -> f.Name))
+                                    ComboBox.selectedIndex model.Selected
+                                    ComboBox.onSelectedIndexChanged (fun i -> dispatch (Select i))
+                                ]
+                                TextBlock.create [
+                                    TextBlock.text model.ActionNote
+                                    TextBlock.margin (Thickness(Tokens.Space.s2, 0.0, 0.0, 0.0))
+                                    TextBlock.verticalAlignment VerticalAlignment.Center
+                                    TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                                    TextBlock.foreground (brush (if model.ActionNote.Contains "whole expression" || model.ActionNote.StartsWith "not done" then look.Warning else look.Dim))
+                                ]
+                            ]
                         ]
                     ]
                 ]
@@ -2923,7 +3397,7 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                                     Button.minHeight 0.0
                                     Button.verticalAlignment VerticalAlignment.Center
                                     Button.background Brushes.Transparent
-                                    Button.tip "show the problems (Ctrl+Shift+M)"
+                                    Button.tip (tipOf "show the problems" "_Problems")
                                     Button.onClick ((fun _ -> dispatch (ShowBottom 0)), SubPatchOptions.Always)
                                     Button.content (
                                         statusText
@@ -2939,19 +3413,39 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                                 statusText $"Marey {Project.mareyVersion}" look.Dim
                             ]
                         ]
-                        // Something under way, a run or an export, which Cancel ends.
-                        ProgressBar.create [
-                            ProgressBar.dock Dock.Left
-                            ProgressBar.isIndeterminate true
-                            ProgressBar.isVisible (model.Running || model.Exporting.IsSome)
-                            ProgressBar.width Tokens.Width.label
-                            ProgressBar.minWidth 0.0
-                            ProgressBar.height Tokens.Space.s1
-                            ProgressBar.minHeight 0.0
-                            ProgressBar.verticalAlignment VerticalAlignment.Center
-                            ProgressBar.margin (Thickness(0.0, 0.0, Tokens.Space.s2, 0.0))
+                        // At the left, where PyCharm has its breadcrumb: the workspace, the
+                        // script, the figure on screen.
+                        StackPanel.create [
+                            StackPanel.dock Dock.Left
+                            StackPanel.orientation Orientation.Horizontal
+                            StackPanel.spacing Tokens.Space.s1
+                            StackPanel.children [
+                                for i, crumb in List.indexed (breadcrumb model) do
+                                    if i > 0 then statusText "›" look.Roles.Faint
+                                    statusText crumb (if i = 0 then look.Text else look.Dim)
+                            ]
                         ]
-                        statusText model.Status look.Text
+                        // What is under way and what the last thing done came to, beside the
+                        // rest at the right, as PyCharm shows its background tasks.
+                        StackPanel.create [
+                            StackPanel.orientation Orientation.Horizontal
+                            StackPanel.horizontalAlignment HorizontalAlignment.Right
+                            StackPanel.margin (Thickness(Tokens.Space.s4, 0.0))
+                            StackPanel.children [
+                                // Something under way, a run or an export, which Cancel ends.
+                                ProgressBar.create [
+                                    ProgressBar.isIndeterminate true
+                                    ProgressBar.isVisible (model.Running || model.Exporting.IsSome)
+                                    ProgressBar.width Tokens.Width.label
+                                    ProgressBar.minWidth 0.0
+                                    ProgressBar.height Tokens.Space.s1
+                                    ProgressBar.minHeight 0.0
+                                    ProgressBar.verticalAlignment VerticalAlignment.Center
+                                    ProgressBar.margin (Thickness(0.0, 0.0, Tokens.Space.s2, 0.0))
+                                ]
+                                statusText model.Status look.Text
+                            ]
+                        ]
                     ]
                 ]
             )
@@ -3043,9 +3537,23 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                             StackPanel.children actions
                         ]
                         StackPanel.create [
+                            StackPanel.dock Dock.Right
                             StackPanel.orientation Orientation.Horizontal
-                            StackPanel.spacing Tokens.Space.s4
-                            StackPanel.children (tabs @ after)
+                            StackPanel.margin (Thickness(Tokens.Space.s2, 0.0))
+                            StackPanel.children after
+                        ]
+                        // The tabs take what is left, and scroll there when they are more than
+                        // fits, rather than run under what is beside them.
+                        ScrollViewer.create [
+                            ScrollViewer.horizontalScrollBarVisibility Primitives.ScrollBarVisibility.Auto
+                            ScrollViewer.verticalScrollBarVisibility Primitives.ScrollBarVisibility.Disabled
+                            ScrollViewer.content (
+                                StackPanel.create [
+                                    StackPanel.orientation Orientation.Horizontal
+                                    StackPanel.spacing Tokens.Space.s4
+                                    StackPanel.children tabs
+                                ]
+                            )
                         ]
                     ]
                 ]
@@ -3064,7 +3572,7 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                   ] ]
             []
             [ if not model.Back.IsEmpty then
-                  paneAction "M9.5,4 L5.5,8 L9.5,12" "Go back (Alt+Left)" false (fun () -> dispatch GoBack)
+                  paneAction "M9.5,4 L5.5,8 L9.5,12" (tipOf "Go back" "Go _back") false (fun () -> dispatch GoBack)
               if model.Shown > 0 then
                   paneAction "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5" "Close this source" false (fun () -> dispatch (CloseSource model.Shown)) ]
 
@@ -3073,7 +3581,7 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
             [ paneTab "Problems" None (Some model.Problems.Length) (model.BottomTab = 0) (fun () -> dispatch (ShowBottom 0))
               paneTab "Output" None None (model.BottomTab = 1) (fun () -> dispatch (ShowBottom 1)) ]
             []
-            [ paneAction "M4.5,6.5 L8,10 L11.5,6.5" "Hide the panel (Ctrl+J)" false (fun () -> dispatch ToggleBottom) ]
+            [ paneAction "M4.5,6.5 L8,10 L11.5,6.5" (tipOf "Hide the panel" "_Bottom panel") false (fun () -> dispatch ToggleBottom) ]
 
     let bottomPanel =
         TabControl.create [
@@ -3245,7 +3753,7 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                                         Border.create [
                                             Border.dock Dock.Right
                                             Border.verticalAlignment VerticalAlignment.Center
-                                            Border.child (paneAction "M8,3.5 V12.5 M3.5,8 H12.5" "New script (Ctrl+N)" false (fun () -> dispatch NewScript))
+                                            Border.child (paneAction "M8,3.5 V12.5 M3.5,8 H12.5" (tipOf "New script" "_New script") false (fun () -> dispatch NewScript))
                                         ]
                                         TextBlock.create [
                                             TextBlock.text (folderName model.Bundle dir)
@@ -3292,6 +3800,7 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
             ]
 
         Button.create [
+            Button.name "add table"
             Button.background Brushes.Transparent
             Button.height Tokens.Height.controlSm
             Button.minHeight 0.0
@@ -3320,6 +3829,250 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
             )
         ]
 
+    let viewing = model.Gallery.Viewing |> Option.bind (fun id -> Gallery.tryFind id model.Gallery)
+
+    /// A small button of the figure list's header and banner.
+    let listButton (data: string) (tip: string) (enabled: bool) (msg: Msg) : IView =
+        Button.create [
+            Button.width Tokens.Height.controlSm
+            Button.height Tokens.Height.controlSm
+            Button.minHeight 0.0
+            Button.padding (Thickness 0.0)
+            Button.verticalAlignment VerticalAlignment.Center
+            Button.horizontalContentAlignment HorizontalAlignment.Center
+            Button.verticalContentAlignment VerticalAlignment.Center
+            Button.background Brushes.Transparent
+            Button.isEnabled enabled
+            Button.tip tip
+            Button.onClick ((fun _ -> dispatch msg), SubPatchOptions.Always)
+            Button.content (icon look data false look.Text enabled)
+        ]
+
+    let saveGlyph = "M8,2 V10 M4.5,6.5 L8,10 L11.5,6.5 M2.5,10 V13.5 H13.5 V10"
+    let copyGlyph = "M5.5,5.5 H13.5 V13.5 H5.5 Z M10.5,5.5 V2.5 H2.5 V10.5 H5.5"
+    let deleteGlyph = "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5"
+    let clearGlyph = "M3,4.5 H13 M6.5,4.5 V2.75 H9.5 V4.5 M4.5,4.5 L5.25,13.5 H10.75 L11.5,4.5"
+    let listGlyph = "M2.5,2.5 H6.5 V6.5 H2.5 Z M2.5,9.5 H6.5 V13.5 H2.5 Z M9,4.5 H13.5 M9,11.5 H13.5"
+
+    /// One entry of the figure list: its thumbnail, its name, and its run and time.
+    let entryView (listed: Gallery.Listed) : IView =
+        // Everything from the item: the template keeps this function's first closure.
+        let e, live, look = listed.Entry, listed.Live, listed.Look
+        let brush (c: Color) = SolidColorBrush c
+
+        let item (header: string) (msg: Msg) : IView =
+            MenuItem.create [ MenuItem.header header; MenuItem.onClick ((fun _ -> dispatch msg), SubPatchOptions.Always) ]
+
+        StackPanel.create [
+            StackPanel.spacing Tokens.Space.s1
+            StackPanel.margin (Thickness(0.0, Tokens.Space.s1))
+            StackPanel.background Brushes.Transparent
+            StackPanel.tip (
+                let now = if live then ", the script's figure now" else ""
+                let at = e.At.ToString "HH:mm:ss"
+                $"{e.Name} in {e.Script}, run {e.Run} at {at}{now}"
+            )
+            StackPanel.contextMenu (
+                ContextMenu.create [
+                    ContextMenu.viewItems [
+                        item "_Save image…" (SaveImage(Some e.Id))
+                        item "_Copy image" (CopyImage(Some e.Id))
+                        item "Save _all images…" SaveAllImages
+                        item "_Delete" (DeleteEntry(Some e.Id))
+                        item "Delete _all" ClearEntries
+                    ]
+                ]
+            )
+            StackPanel.children [
+                Border.create [
+                    Border.height Tokens.Height.thumbnail
+                    Border.borderBrush (brush look.Line)
+                    Border.borderThickness (Thickness Tokens.border)
+                    Border.cornerRadius (CornerRadius Tokens.Radius.sm)
+                    Border.clipToBounds true
+                    Border.child (Image.create [ Image.source (thumbnailOf e.Png); Image.stretch Stretch.Uniform ])
+                ]
+                DockPanel.create [
+                    DockPanel.children [
+                        TextBlock.create [
+                            DockPanel.dock Dock.Right
+                            TextBlock.text (if live then "now" else e.At.ToString "HH:mm:ss")
+                            TextBlock.fontSize Tokens.Type.small
+                            TextBlock.fontWeight (if live then FontWeight.SemiBold else FontWeight.Normal)
+                            TextBlock.foreground (brush (if live then look.Text else look.Dim))
+                            TextBlock.verticalAlignment VerticalAlignment.Center
+                        ]
+                        TextBlock.create [
+                            TextBlock.text e.Name
+                            TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                            TextBlock.verticalAlignment VerticalAlignment.Center
+                        ]
+                    ]
+                ]
+            ]
+        ]
+
+    /// The figure list, beside the figure: every figure each run drew, newest first.
+    let figureList : IView =
+        let shown = Gallery.shownIndex model.Selected model.Gallery |> Option.defaultValue -1
+        let any = not model.Gallery.Entries.IsEmpty
+
+        Border.create [
+            Border.dock Dock.Right
+            Border.width Tokens.Width.figures
+            Border.isVisible model.FiguresOpen
+            Border.borderBrush (brush look.Line)
+            Border.borderThickness (Thickness(Tokens.border, 0.0, 0.0, 0.0))
+            Border.child (
+                DockPanel.create [
+                    DockPanel.children [
+                        DockPanel.create [
+                            DockPanel.dock Dock.Top
+                            DockPanel.height Tokens.Height.controlLg
+                            DockPanel.margin (Thickness(Tokens.Space.s2, 0.0, Tokens.Space.s1, 0.0))
+                            DockPanel.children [
+                                StackPanel.create [
+                                    StackPanel.dock Dock.Right
+                                    StackPanel.orientation Orientation.Horizontal
+                                    StackPanel.children [
+                                        listButton saveGlyph "Save the figure's image…" (shown >= 0 || not (isNull model.Picture)) (SaveImage None)
+                                        listButton copyGlyph "Copy the figure's image (Ctrl+C in the list)" (shown >= 0 || not (isNull model.Picture)) (CopyImage None)
+                                        listButton deleteGlyph "Delete the figure from the list (Delete)" (shown >= 0) (DeleteEntry None)
+                                        listButton clearGlyph "Delete all figures from the list" any ClearEntries
+                                    ]
+                                ]
+                                TextBlock.create [
+                                    TextBlock.text (if any then $"Figures  {model.Gallery.Entries.Length}" else "Figures")
+                                    TextBlock.fontSize Tokens.Type.small
+                                    TextBlock.foreground (brush look.Dim)
+                                    TextBlock.verticalAlignment VerticalAlignment.Center
+                                ]
+                            ]
+                        ]
+                        TextBlock.create [
+                            DockPanel.dock Dock.Top
+                            TextBlock.isVisible (not any)
+                            TextBlock.text "Each run's figures are listed here, newest first, and kept when the script runs again."
+                            TextBlock.textWrapping TextWrapping.Wrap
+                            TextBlock.fontSize Tokens.Type.small
+                            TextBlock.foreground (brush look.Dim)
+                            TextBlock.margin (Thickness(Tokens.Space.s2))
+                        ]
+                        ListBox.create [
+                            ListBox.name "figure list"
+                            ListBox.classes [ "figures" ]
+                            ListBox.background Brushes.Transparent
+                            ListBox.padding (Thickness(Tokens.Space.s1))
+                            ListBox.dataItems (Gallery.listed look model.Gallery)
+                            ListBox.itemTemplate (DataTemplateView<Gallery.Listed>.create entryView)
+                            // By the item, which changes with the items, so a change of theme
+                            // that draws every entry anew keeps the one chosen.
+                            ListBox.selectedItem (Gallery.listed look model.Gallery |> List.tryItem shown |> Option.toObj)
+                            ListBox.onSelectionChanged (
+                                (fun e ->
+                                    match e.Source with
+                                    | :? ListBox as l ->
+                                        match l.SelectedItem with
+                                        | :? Gallery.Listed as listed when l.SelectedIndex <> (Gallery.shownIndex model.Selected model.Gallery |> Option.defaultValue -1) ->
+                                            dispatch (ShowEntry listed.Entry.Id)
+                                        | _ -> ()
+                                    | _ -> ()),
+                                SubPatchOptions.Always
+                            )
+                            ListBox.onKeyDown (
+                                (fun e ->
+                                    match e.Key, e.KeyModifiers with
+                                    | Key.Delete, KeyModifiers.None ->
+                                        e.Handled <- true
+                                        dispatch (DeleteEntry None)
+                                    | Key.C, KeyModifiers.Control ->
+                                        e.Handled <- true
+                                        dispatch (CopyImage None)
+                                    | _ -> ()),
+                                SubPatchOptions.Always
+                            )
+                        ]
+                    ]
+                ]
+            )
+        ]
+
+    /// An earlier run's picture, in place of the live figure: fitted to the pane, or at its own
+    /// size with scroll bars.
+    let earlierView : IView =
+        match viewing with
+        | None -> Border.create [ Border.isVisible false ]
+        | Some e ->
+            if model.FitImage then
+                Image.create [ Image.source (imageFor e.Png); Image.stretch Stretch.Uniform ]
+            else
+                ScrollViewer.create [
+                    ScrollViewer.horizontalScrollBarVisibility Primitives.ScrollBarVisibility.Auto
+                    ScrollViewer.verticalScrollBarVisibility Primitives.ScrollBarVisibility.Auto
+                    ScrollViewer.content (
+                        Image.create [
+                            Image.source (imageFor e.Png)
+                            Image.width e.Width
+                            Image.height e.Height
+                            Image.stretch Stretch.Fill
+                            Image.horizontalAlignment HorizontalAlignment.Left
+                            Image.verticalAlignment VerticalAlignment.Top
+                        ]
+                    )
+                ]
+
+    /// What an earlier picture is, over it, with its zoom and the way back to the live figure.
+    let earlierBanner : IView =
+        let text =
+            match viewing with
+            | Some e ->
+                let at = e.At.ToString "HH:mm:ss"
+                $"{e.Name}, run {e.Run} at {at}"
+            | None -> ""
+
+        let toggle (label: string) (on: bool) (msg: Msg) : IView =
+            Button.create [
+                Button.content label
+                Button.minHeight 0.0
+                Button.height Tokens.Height.controlSm
+                Button.padding (Thickness(Tokens.Space.s2, 0.0))
+                Button.verticalContentAlignment VerticalAlignment.Center
+                Button.background (if on then brush look.Roles.Hover :> IBrush else Brushes.Transparent)
+                Button.onClick ((fun _ -> dispatch msg), SubPatchOptions.Always)
+            ]
+
+        Border.create [
+            Border.dock Dock.Top
+            Border.isVisible viewing.IsSome
+            Border.tip "A picture of an earlier run, as it first drew; the live figure is the script's as it runs now."
+            Border.background (brush look.Roles.AccentSubtle)
+            Border.borderBrush (brush look.Line)
+            Border.borderThickness (Thickness(0.0, 0.0, 0.0, Tokens.border))
+            Border.padding (Thickness(Tokens.Space.s3, Tokens.Space.s1))
+            Border.child (
+                DockPanel.create [
+                    DockPanel.children [
+                        StackPanel.create [
+                            StackPanel.dock Dock.Right
+                            StackPanel.orientation Orientation.Horizontal
+                            StackPanel.spacing Tokens.Space.s1
+                            StackPanel.children [
+                                toggle "Fit" model.FitImage (SetFit true)
+                                toggle "Actual size" (not model.FitImage) (SetFit false)
+                                if model.Selected >= 0 then
+                                    toggle "Live figure" false (Select model.Selected)
+                            ]
+                        ]
+                        TextBlock.create [
+                            TextBlock.text text
+                            TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                            TextBlock.verticalAlignment VerticalAlignment.Center
+                        ]
+                    ]
+                ]
+            )
+        ]
+
     let figureHeader =
         paneHeader
             [ paneTab "Figure" None None (model.Tab = 0) (fun () -> dispatch (SelectTab 0))
@@ -3327,18 +4080,190 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                   paneTab source.Table.Name (Some tableGlyph) None (model.Tab = i + 1) (fun () -> dispatch (SelectTab(i + 1))) ]
             [ addTable ]
             [ if model.Tab = 0 then
-                  paneAction "M2,4.5 H14 M2,11.5 H14 M5.5,2.75 V6.25 M10.5,9.75 V13.25" "Show or hide the figure's actions (Ctrl+Shift+A)" model.ActionsOpen (fun () -> dispatch ToggleActions)
+                  paneAction "M2,4.5 H14 M2,11.5 H14 M5.5,2.75 V6.25 M10.5,9.75 V13.25" (tipOf "Show or hide the figure's actions" "_Actions") model.ActionsOpen (fun () -> dispatch ToggleActions)
                   paneAction "M8,1.75 A6.25,6.25 0 1 1 7.99,1.75 Z M8,7.25 V11.25 M8,4.8 V4.81" "Drag to zoom · Shift+drag pans · double-click resets" false ignore
               if model.FullView then
-                  paneAction "M6,2.5 V6 H2.5 M10,2.5 V6 H13.5 M13.5,10 H10 V13.5 M2.5,10 H6 V13.5" "Leave the full view (Escape, Ctrl+Shift+F)" true (fun () -> dispatch ToggleFullView)
+                  paneAction "M6,2.5 V6 H2.5 M10,2.5 V6 H13.5 M13.5,10 H10 V13.5 M2.5,10 H6 V13.5" (tipOf "Leave the full view" "F_ull view") true (fun () -> dispatch ToggleFullView)
               else
-                  paneAction "M2.5,6 V2.5 H6 M10,2.5 H13.5 V6 M13.5,10 V13.5 H10 M6,13.5 H2.5 V10" "Full view (Ctrl+Shift+F)" false (fun () -> dispatch ToggleFullView) ]
+                  paneAction "M2.5,6 V2.5 H6 M10,2.5 H13.5 V6 M13.5,10 V13.5 H10 M6,13.5 H2.5 V10" (tipOf "Full view" "F_ull view") false (fun () -> dispatch ToggleFullView) ]
+
+    /// Find action: a field and the commands it finds, over the window under the toolbar.
+    let findPopup : IView =
+        let query = model.Finding |> Option.defaultValue ""
+        let found = if model.Finding.IsSome then matchingCommands query |> List.truncate FindShown else []
+        let run (c: Command) = dispatch (FindRun((if c.Enabled model then Some c.Msg else None), plainName c.Header))
+
+        let row (i: int) (c: Command) : IView =
+            let enabled = c.Enabled model
+            let keys = gesturesOf c |> List.tryHead |> Option.map PreferencesView.shownGesture |> Option.defaultValue ""
+
+            Button.create [
+                Button.focusable false
+                Button.horizontalAlignment HorizontalAlignment.Stretch
+                Button.horizontalContentAlignment HorizontalAlignment.Stretch
+                Button.minHeight Tokens.Height.row
+                Button.background (if i = model.FoundIndex then brush look.Roles.AccentSubtle :> IBrush else Brushes.Transparent)
+                Button.cornerRadius (CornerRadius Tokens.Radius.sm)
+                Button.padding (Thickness(Tokens.Space.s2, 0.0))
+                Button.onClick ((fun _ -> run c), SubPatchOptions.Always)
+                Button.content (
+                    DockPanel.create [
+                        DockPanel.children [
+                            TextBlock.create [
+                                DockPanel.dock Dock.Right
+                                TextBlock.text keys
+                                TextBlock.fontSize Tokens.Type.small
+                                TextBlock.foreground (brush look.Dim)
+                                TextBlock.verticalAlignment VerticalAlignment.Center
+                            ]
+                            TextBlock.create [
+                                DockPanel.dock Dock.Right
+                                TextBlock.text (plainName c.Menu)
+                                TextBlock.fontSize Tokens.Type.small
+                                TextBlock.foreground (brush look.Roles.Faint)
+                                TextBlock.margin (Thickness(Tokens.Space.s3, 0.0))
+                                TextBlock.verticalAlignment VerticalAlignment.Center
+                            ]
+                            TextBlock.create [
+                                TextBlock.text (plainName c.Header)
+                                TextBlock.foreground (brush (if enabled then look.Text else look.Roles.Faint))
+                                TextBlock.verticalAlignment VerticalAlignment.Center
+                                TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                            ]
+                        ]
+                    ]
+                )
+            ]
+
+        Popup.create [
+            DockPanel.dock Dock.Top
+            Primitives.Popup.isOpen model.Finding.IsSome
+            Primitives.Popup.placement PlacementMode.AnchorAndGravity
+            Primitives.Popup.placementAnchor Avalonia.Controls.Primitives.PopupPositioning.PopupAnchor.Top
+            Primitives.Popup.placementGravity Avalonia.Controls.Primitives.PopupPositioning.PopupGravity.Bottom
+            Primitives.Popup.verticalOffset (Tokens.Height.toolbar + Tokens.Space.s4)
+            Primitives.Popup.isLightDismissEnabled true
+            Primitives.Popup.onClosed ((fun _ -> if model.Finding.IsSome then dispatch FindClose), SubPatchOptions.Always)
+            Primitives.Popup.onOpened (
+                (fun (p: Primitives.Popup) ->
+                    if not (isNull p.Child) then
+                        p.Child.GetVisualDescendants()
+                        |> Seq.tryPick (function :? TextBox as t -> Some t | _ -> None)
+                        |> Option.iter (fun t -> Dispatcher.UIThread.Post(fun () -> t.Focus() |> ignore))),
+                SubPatchOptions.Always
+            )
+            Primitives.Popup.child (
+                Border.create [
+                    Border.width Tokens.Width.find
+                    Border.background (brush look.Raised)
+                    Border.borderBrush (brush look.Line)
+                    Border.borderThickness (Thickness Tokens.border)
+                    Border.cornerRadius (CornerRadius Tokens.Radius.lg)
+                    Border.padding (Thickness Tokens.Space.s2)
+                    Border.boxShadow ((BoxShadow(OffsetX = fst Tokens.shadowOffset, OffsetY = snd Tokens.shadowOffset, Blur = Tokens.shadowBlur, Color = look.Roles.Shadow)))
+                    Border.child (
+                        DockPanel.create [
+                            DockPanel.children [
+                                TextBox.create [
+                                    DockPanel.dock Dock.Top
+                                    TextBox.name "find action"
+                                    TextBox.placeHolderText "Type an action's name"
+                                    TextBox.margin (Thickness(0.0, 0.0, 0.0, Tokens.Space.s2))
+                                    TextBox.text query
+                                    TextBox.onTextChanged ((fun t -> if model.Finding.IsSome && t <> query then dispatch (FindTyped t)), SubPatchOptions.Always)
+                                    TextBox.onKeyDown (
+                                        (fun e ->
+                                            match e.Key with
+                                            | Key.Down ->
+                                                e.Handled <- true
+                                                dispatch (FindStep(1, found.Length))
+                                            | Key.Up ->
+                                                e.Handled <- true
+                                                dispatch (FindStep(-1, found.Length))
+                                            | Key.Enter ->
+                                                e.Handled <- true
+                                                found |> List.tryItem model.FoundIndex |> Option.iter run
+                                            | _ -> ()),
+                                        SubPatchOptions.Always
+                                    )
+                                    // The field takes Escape's press itself; its release closes.
+                                    TextBox.onKeyUp ((fun e -> if e.Key = Key.Escape then dispatch FindClose), SubPatchOptions.Always)
+                                ]
+                                TextBlock.create [
+                                    DockPanel.dock Dock.Top
+                                    TextBlock.isVisible (found.IsEmpty && model.Finding.IsSome)
+                                    TextBlock.text "No action has that name."
+                                    TextBlock.foreground (brush look.Dim)
+                                    TextBlock.margin (Thickness(Tokens.Space.s2))
+                                ]
+                                StackPanel.create [ StackPanel.children (found |> List.mapi row) ]
+                            ]
+                        ]
+                    )
+                ]
+            )
+        ]
+
+    /// One tool window's button on a stripe: its icon, lit while it is open.
+    let stripeButton (data: string) (header: string) (name: string) (on: bool) (enabled: bool) (msg: Msg) : IView =
+        Button.create [
+            Button.width Tokens.Height.control
+            Button.height Tokens.Height.control
+            Button.minHeight 0.0
+            Button.padding (Thickness 0.0)
+            Button.margin (Thickness(0.0, Tokens.Space.s1))
+            Button.horizontalAlignment HorizontalAlignment.Center
+            Button.horizontalContentAlignment HorizontalAlignment.Center
+            Button.verticalContentAlignment VerticalAlignment.Center
+            Button.cornerRadius (CornerRadius Tokens.Radius.md)
+            Button.background (if on then brush look.Roles.AccentSubtle :> IBrush else Brushes.Transparent)
+            Button.isEnabled enabled
+            Button.tip (tipOf name header)
+            Button.onClick ((fun _ -> dispatch msg), SubPatchOptions.Always)
+            Button.content (icon look data false (if on then look.Accent else look.Text) enabled)
+        ]
+
+    /// A stripe of tool window buttons along an edge of the window, as PyCharm's: those at the top
+    /// open beside the script, those at the bottom under it.
+    let stripe (dock: Dock) (top: IView list) (bottom: IView list) : IView =
+        Border.create [
+            DockPanel.dock dock
+            Border.width Tokens.Width.stripe
+            Border.background (brush look.Surface)
+            Border.borderBrush (brush look.Line)
+            Border.borderThickness (if dock = Dock.Left then Thickness(0.0, 0.0, Tokens.border, 0.0) else Thickness(Tokens.border, 0.0, 0.0, 0.0))
+            Border.child (
+                DockPanel.create [
+                    DockPanel.margin (Thickness(0.0, Tokens.Space.s1))
+                    DockPanel.children [
+                        StackPanel.create [ DockPanel.dock Dock.Bottom; StackPanel.children bottom ]
+                        StackPanel.create [ DockPanel.dock Dock.Top; StackPanel.children top ]
+                    ]
+                ]
+            )
+        ]
+
+    let leftStripe =
+        stripe
+            Dock.Left
+            [ stripeButton "M2,4.5 V12.5 H14 V6 H8 L6.5,4.5 Z" "_Files" "Files" (model.FilesOpen && model.Project.IsSome) model.Project.IsSome ToggleFiles ]
+            [ stripeButton "M2.5,3 H13.5 V13 H2.5 Z M5,6.5 L7,8 L5,9.5 M8.5,10 H11" "_Output" "Output" (model.BottomOpen && model.BottomTab = 1) true (ToggleBottomTab 1)
+              stripeButton "M8,1.75 A6.25,6.25 0 1 1 7.99,1.75 Z M8,4.75 V8.75 M8,11.2 V11.21" "_Problems" "Problems" (model.BottomOpen && model.BottomTab = 0) true (ToggleBottomTab 0) ]
+
+    let rightStripe =
+        stripe
+            Dock.Right
+            [ stripeButton listGlyph "Figure _list" "Figure list" (model.FiguresOpen && model.Tab = 0) true ToggleFigures ]
+            []
 
     DockPanel.create [
         DockPanel.background (brush look.Surface)
         DockPanel.children [
             toolbar
             statusBar
+            findPopup
+            leftStripe
+            rightStripe
             // Always in its place, hidden rather than left out: a child left out moves the ones
             // after it, and the editor would be made anew.
             match model.Project with
@@ -3435,17 +4360,20 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                                 TabItem.content (
                                     DockPanel.create [
                                         DockPanel.children [
+                                            earlierBanner
                                             Border.create [
                                                 Border.dock Dock.Top
-                                                Border.isVisible model.ActionsOpen
+                                                Border.isVisible (model.ActionsOpen && viewing.IsNone)
                                                 Border.borderBrush (brush look.Line)
                                                 Border.borderThickness (Thickness(0.0, 0.0, 0.0, Tokens.border))
                                                 Border.child (actionsView model dispatch)
                                             ]
                                             StackPanel.create [
                                                 StackPanel.dock Dock.Bottom
+                                                StackPanel.isVisible viewing.IsNone
                                                 StackPanel.children (model.Controls |> Array.mapi (fun i c -> controlView dispatch i c (model.Playing.Contains i)) |> List.ofArray)
                                             ]
+                                            figureList
                                             // The figure as a card, with the same margin on every side.
                                             Border.create [
                                                 Border.margin (Thickness Tokens.Space.s4)
@@ -3454,12 +4382,21 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                                                 Border.cornerRadius (CornerRadius Tokens.Radius.md)
                                                 Border.clipToBounds true
                                                 Border.child (
-                                                    Pane.create [
-                                                        Pane.picture model.Picture
-                                                        Pane.readout model.Readout
-                                                        Pane.marks model.Marks
-                                                        Pane.onInput (Input >> dispatch)
-                                                        Pane.onPicked (Pick >> dispatch)
+                                                    Grid.create [
+                                                        Grid.children [
+                                                            Pane.create [
+                                                                Visual.isVisible viewing.IsNone
+                                                                Pane.picture model.Picture
+                                                                Pane.readout model.Readout
+                                                                Pane.marks model.Marks
+                                                                Pane.onInput (Input >> dispatch)
+                                                                Pane.onPicked (Pick >> dispatch)
+                                                            ]
+                                                            Border.create [
+                                                                Border.isVisible viewing.IsSome
+                                                                Border.child earlierView
+                                                            ]
+                                                        ]
                                                     ]
                                                 )
                                             ]
@@ -3505,9 +4442,38 @@ let private subscriptions (env: Env) (host: Control) (titled: string -> unit) (e
     // popup, Ctrl+Z to a text box).
     let keys (dispatch: Msg -> unit) : IDisposable =
         let mutable top: TopLevel = null
+        // Shift pressed and let go with nothing between, and when: a second press soon after opens
+        // Find action, as PyCharm's double Shift opens its search.
+        let mutable shiftAlone = false
+        let mutable shiftDown = DateTime.MinValue
+        let mutable shiftUp = DateTime.MinValue
+        let isShift (k: Key) = k = Key.LeftShift || k = Key.RightShift
+
+        let released =
+            EventHandler<KeyEventArgs>(fun _ e ->
+                if isShift e.Key && shiftAlone then
+                    // A tap, not Shift held for a while.
+                    if (DateTime.UtcNow - shiftDown).TotalMilliseconds < DoubleShift then shiftUp <- DateTime.UtcNow
+                    shiftAlone <- false)
 
         let handler =
             EventHandler<KeyEventArgs>(fun _ e ->
+                if isShift e.Key && shiftAlone then
+                    // A held key repeats its press.
+                    ()
+                elif isShift e.Key then
+                    let twice = (DateTime.UtcNow - shiftUp).TotalMilliseconds < DoubleShift
+                    shiftUp <- DateTime.MinValue
+                    shiftAlone <- not twice && e.KeyModifiers = KeyModifiers.Shift
+                    shiftDown <- DateTime.UtcNow
+
+                    if twice && host.IsEffectivelyVisible && Preferences.Live.Current.Keymap = Preferences.PyCharm then
+                        e.Handled <- true
+                        dispatch FindAction
+                else
+                    shiftAlone <- false
+                    shiftUp <- DateTime.MinValue
+
                 let inGrid () =
                     match top.FocusManager with
                     | null -> false
@@ -3529,17 +4495,38 @@ let private subscriptions (env: Env) (host: Control) (titled: string -> unit) (e
                     | Some c when c.Enabled model && (not c.InGrid || inGrid ()) && (not c.InEditor || inEditor ()) ->
                         e.Handled <- true
                         dispatch c.Msg
+                    | _ when e.KeyModifiers = KeyModifiers.Alt ->
+                        // Under ☰, Alt and a menu's letter opens that menu, as the bar's access
+                        // keys would.
+                        let main =
+                            host.GetVisualDescendants() |> Seq.tryPick (function :? MenuItem as m when m.Name = "main menu" -> Some m | _ -> None)
+
+                        match main, menuWithLetter e.Key with
+                        | Some main, Some name ->
+                            e.Handled <- true
+                            main.IsSubMenuOpen <- true
+
+                            Dispatcher.UIThread.Post(fun () ->
+                                main.Items
+                                |> Seq.tryPick (function :? MenuItem as m when string m.Header = name -> Some m | _ -> None)
+                                |> Option.iter (fun m ->
+                                    m.IsSubMenuOpen <- true
+                                    m.Focus() |> ignore))
+                        | _ -> ()
                     | _ -> ())
 
         let detach () =
             if not (isNull top) then
                 top.RemoveHandler(InputElement.KeyDownEvent, handler)
+                top.RemoveHandler(InputElement.KeyUpEvent, released)
                 top <- null
 
         let attach () =
             detach ()
             top <- TopLevel.GetTopLevel host
-            if not (isNull top) then top.AddHandler(InputElement.KeyDownEvent, handler, RoutingStrategies.Tunnel) |> ignore
+            if not (isNull top) then
+                top.AddHandler(InputElement.KeyDownEvent, handler, RoutingStrategies.Tunnel) |> ignore
+                top.AddHandler(InputElement.KeyUpEvent, released, RoutingStrategies.Tunnel, true) |> ignore
 
         let attached = EventHandler<VisualTreeAttachmentEventArgs>(fun _ _ -> attach ())
         let detached = EventHandler<VisualTreeAttachmentEventArgs>(fun _ _ -> detach ())
@@ -3914,6 +4901,9 @@ type Workspace(script: string, path: string option, language: LanguageService, t
     /// Each message the workspace has taken, once its model is updated.
     member _.Updated = updated.Publish
 
+    /// The workspace's model as it last stood.
+    member _.Model = latest
+
     /// The script's name.
     member _.ScriptName = scriptName latest
 
@@ -4127,7 +5117,7 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
             |> Seq.iteri (fun i w ->
                 let shown = i = active
                 let name = TextBlock(Text = w.ScriptName, VerticalAlignment = VerticalAlignment.Center, Foreground = SolidColorBrush(if shown then look.Text else look.Dim))
-                let close = quiet (mark "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5" look.Dim) "Close tab (Ctrl+W)"
+                let close = quiet (mark "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5" look.Dim) (tipOf "Close tab" "_Close tab")
                 close.Click.Add(fun _ -> closeTab w |> ignore)
                 let row = StackPanel(Orientation = Orientation.Horizontal, Spacing = Tokens.Space.s2)
                 row.Children.Add name
@@ -4203,7 +5193,7 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
                 tab.ContextMenu <- menu
                 strip.Children.Add tab)
 
-            let plus = quiet (mark "M8,3.5 V12.5 M3.5,8 H12.5" look.Dim) "New script (Ctrl+N)"
+            let plus = quiet (mark "M8,3.5 V12.5 M3.5,8 H12.5" look.Dim) (tipOf "New script" "_New script")
             plus.Margin <- Thickness(Tokens.Space.s1, 0.0, 0.0, Tokens.Space.s1)
             plus.VerticalAlignment <- VerticalAlignment.Bottom
             plus.Click.Add(fun _ -> add "" None)
@@ -4289,6 +5279,7 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
                   { Menu = c.Menu
                     Header = c.Header
                     Keys = Option.toList c.Gesture @ c.Also |> List.map string
+                    PyCharmKeys = keymapKeys Preferences.PyCharm c |> List.map string
                     InGrid = c.InGrid
                     InEditor = c.InEditor } ]
 
