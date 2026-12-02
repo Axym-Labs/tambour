@@ -25,9 +25,13 @@ type Entry =
       /// The picture, as a PNG at the window's scaling when it was drawn.
       Png: byte[] }
 
-/// An entry as the list shows it: whether it is one of the worker's figures is part of what is
-/// drawn, so an entry turning into a picture is drawn again.
-type Listed = { Entry: Entry; Live: bool }
+/// An entry as the list shows it, with all its drawing takes from outside it: whether it is one
+/// of the worker's figures, and the look it is drawn in. The list's item template keeps the first
+/// closure it is given, so whatever changes must come through here to be drawn anew.
+type Listed =
+    { Entry: Entry
+      Live: bool
+      Look: Palette.Look }
 
 /// A workspace's figure list.
 type Gallery =
@@ -56,9 +60,9 @@ let empty =
 /// Whether an entry is one of the worker's figures, which the pane drives, rather than a picture.
 let isLive (g: Gallery) (e: Entry) = e.Run = g.Run
 
-/// The entries as the list shows them.
-let listed (g: Gallery) =
-    g.Entries |> List.map (fun e -> { Entry = e; Live = e.Run = g.Run })
+/// The entries as the list shows them, in a look.
+let listed (look: Palette.Look) (g: Gallery) =
+    g.Entries |> List.map (fun e -> { Entry = e; Live = e.Run = g.Run; Look = look })
 
 /// A run went well: its figures are the live ones from now on, the last run's become pictures,
 /// and the figure on screen is the new run's.

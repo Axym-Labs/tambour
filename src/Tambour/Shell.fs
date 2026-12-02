@@ -363,6 +363,8 @@ type Model =
       /// Every figure each run drew, newest first, and whether the list is shown beside the figure.
       Gallery: Gallery.Gallery
       FiguresOpen: bool
+      /// Whether the menus are a bar of their own rather than behind ☰.
+      MenuBar: bool
       /// Whether an earlier run's picture is fitted to the pane rather than drawn at its own size.
       FitImage: bool
       /// Find action: what is typed while it is open, and the match chosen among those shown.
@@ -530,6 +532,7 @@ type Msg =
     | SaveAllImagesTo of folder: string
     | CopyImage of int option
     | ToggleFigures
+    | ToggleMenuBar
     | SetFit of bool
     /// Find action: opened, typed into, a match chosen by a step, the chosen one done, closed.
     | FindAction
@@ -557,7 +560,7 @@ let private keepPanes (model: Model) =
     | null -> ()
     | dir ->
         try
-            Preferences.write dir { Preferences.read dir with FilesOpen = model.FilesOpen; BottomOpen = model.BottomOpen; ActionsOpen = model.ActionsOpen; FiguresOpen = model.FiguresOpen }
+            Preferences.write dir { Preferences.read dir with FilesOpen = model.FilesOpen; BottomOpen = model.BottomOpen; ActionsOpen = model.ActionsOpen; FiguresOpen = model.FiguresOpen; MenuBar = model.MenuBar }
         with _ ->
             ()
 
@@ -610,6 +613,7 @@ let init (script: string) () : Model * Cmd<Msg> =
       ActionsOpen = panes.ActionsOpen
       Gallery = Gallery.empty
       FiguresOpen = panes.FiguresOpen
+      MenuBar = panes.MenuBar
       FitImage = true
       Finding = None
       FoundIndex = 0
@@ -1319,6 +1323,10 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         keepPanes next
         next, Cmd.none
     | SetFit fit -> { model with FitImage = fit }, Cmd.none
+    | ToggleMenuBar ->
+        let next = { model with MenuBar = not model.MenuBar }
+        keepPanes next
+        next, Cmd.none
     | Input input -> model, send env (Request.Live input)
     | SetControl(index, value) ->
         match Array.tryItem index model.Controls with
@@ -2795,7 +2803,7 @@ type Command =
       InEditor: bool }
 
 /// The menus, in the menu bar's order.
-let menus = [ "_File"; "_Edit"; "_Run"; "_Figure"; "_Table"; "_View"; "_Help" ]
+let menus = [ "_File"; "_Edit"; "_Run"; "F_igure"; "_Table"; "_View"; "_Help" ]
 
 let commands: Command list =
     let always (_: Model) = true
@@ -2836,15 +2844,15 @@ let commands: Command list =
       c "_Edit" "_Preferences…" "Ctrl+OemComma" [] OpenPreferences always
       c "_Run" "_Run" "F5" [ "Ctrl+Enter"; "Shift+F10"; "Ctrl+F5" ] Run always
       c "_Run" "_Cancel" "Escape" [ "Ctrl+F2" ] Cancel (fun m -> m.Running || m.Exporting.IsSome || m.FullView)
-      c "_Figure" "_Previous figure" "" [] (StepEntry -1) (fun m -> not m.Gallery.Entries.IsEmpty)
-      c "_Figure" "_Next figure" "" [] (StepEntry 1) (fun m -> not m.Gallery.Entries.IsEmpty)
-      c "_Figure" "_Save figure image…" "" [] (SaveImage None) (fun m -> m.Gallery.Viewing.IsSome || not (isNull m.Picture))
-      c "_Figure" "_Copy figure image" "" [] (CopyImage None) (fun m -> m.Gallery.Viewing.IsSome || not (isNull m.Picture))
-      c "_Figure" "Save all _images…" "" [] SaveAllImages (fun m -> not m.Gallery.Entries.IsEmpty)
-      c "_Figure" "_Delete figure" "" [] (DeleteEntry None) (fun m -> (Gallery.shownIndex m.Selected m.Gallery).IsSome)
-      c "_Figure" "Delete _all figures" "" [] ClearEntries (fun m -> not m.Gallery.Entries.IsEmpty)
-      c "_Figure" "Zoom to _fit" "" [] (SetFit true) (fun m -> m.Gallery.Viewing.IsSome)
-      c "_Figure" "Ac_tual size" "" [] (SetFit false) (fun m -> m.Gallery.Viewing.IsSome)
+      c "F_igure" "_Previous figure" "" [] (StepEntry -1) (fun m -> not m.Gallery.Entries.IsEmpty)
+      c "F_igure" "_Next figure" "" [] (StepEntry 1) (fun m -> not m.Gallery.Entries.IsEmpty)
+      c "F_igure" "_Save figure image…" "" [] (SaveImage None) (fun m -> m.Gallery.Viewing.IsSome || not (isNull m.Picture))
+      c "F_igure" "_Copy figure image" "" [] (CopyImage None) (fun m -> m.Gallery.Viewing.IsSome || not (isNull m.Picture))
+      c "F_igure" "Save all _images…" "" [] SaveAllImages (fun m -> not m.Gallery.Entries.IsEmpty)
+      c "F_igure" "_Delete figure" "" [] (DeleteEntry None) (fun m -> (Gallery.shownIndex m.Selected m.Gallery).IsSome)
+      c "F_igure" "Delete _all figures" "" [] ClearEntries (fun m -> not m.Gallery.Entries.IsEmpty)
+      c "F_igure" "Zoom to _fit" "" [] (SetFit true) (fun m -> m.Gallery.Viewing.IsSome)
+      c "F_igure" "Ac_tual size" "" [] (SetFit false) (fun m -> m.Gallery.Viewing.IsSome)
       c "_Table" "_New table" "Ctrl+T" [] NewTable always
       c "_Table" "_Import table…" "Ctrl+Shift+I" [] ChooseImport always
       c "_Table" "_Copy a table from another tab…" "" [] ChooseCopyTable always
@@ -2858,6 +2866,7 @@ let commands: Command list =
       c "_View" "_Bottom panel" "Ctrl+J" [] ToggleBottom always
       c "_View" "_Actions" "Ctrl+Shift+A" [] ToggleActions always
       c "_View" "Figure _list" "" [] ToggleFigures always
+      c "_View" "_Main menu as a bar" "" [] ToggleMenuBar always
       c "_View" "_Files" "Ctrl+Shift+E" [ "Alt+D1" ] ToggleFiles (fun m -> m.Project.IsSome)
       c "_View" "F_ull view" "Ctrl+Shift+F" [] ToggleFullView always
       c "_View" "_Next tab" "Ctrl+Tab" [] (CycleTab 1) always
@@ -2973,6 +2982,17 @@ let matchingCommands (query: string) : Command list =
     |> List.sortBy (fun (r, i, _) -> r, i)
     |> List.map (fun (_, _, c) -> c)
 
+/// The menu whose access key a key is: `F` for `_File`, `I` for `F_igure`.
+let menuWithLetter (key: Key) =
+    menus
+    |> List.tryFind (fun name ->
+        match name.IndexOf '_' with
+        | i when i >= 0 && i + 1 < name.Length ->
+            match Enum.TryParse<Key>(string (Char.ToUpperInvariant name.[i + 1])) with
+            | true, k -> k = key
+            | _ -> false
+        | _ -> false)
+
 /// A small drawn icon: stroked in a colour, or a solid shape filled with it; faint while it
 /// cannot be taken.
 let private icon (look: Palette.Look) (data: string) (solid: bool) (colour: Color) (enabled: bool) : IView =
@@ -3062,6 +3082,23 @@ let private imageFor (png: byte[]) =
         shownImage <- Some(png, b)
         b
 
+/// Where the reader is, as PyCharm's breadcrumb says it: the workspace where it has a name of its
+/// own, the script, and the figure on screen (an earlier one by its run).
+let breadcrumb (model: Model) : string list =
+    let workspace = workspaceName model
+    let script = scriptName model
+
+    let figure =
+        match model.Gallery.Viewing |> Option.bind (fun id -> Gallery.tryFind id model.Gallery) with
+        | Some e -> Some $"{e.Name}, run {e.Run}"
+        | None -> Array.tryItem model.Selected model.Figures |> Option.map (fun f -> f.Name)
+
+    [ if workspace <> script && workspace + ".fsx" <> script then workspace
+      script
+      match figure with
+      | Some f -> f
+      | None -> () ]
+
 let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
     let look = model.Look
     let brush (c: Color) = SolidColorBrush c
@@ -3088,57 +3125,73 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
             MenuItem.onClick ((fun _ -> dispatch (ChooseTheme theme)), SubPatchOptions.Always)
         ]
 
+    /// The menus, each a menu item: in the bar, or under ☰.
+    let menuItems : IView list =
+        [
+            for name in menus do
+                MenuItem.create [
+                    MenuItem.header name
+                    MenuItem.viewItems [
+                        for command in commands |> List.filter (fun c -> c.Menu = name) do
+                            match command.Msg with
+                            | Grid kind when kind = GridCommand.Copy || GridCommand.startsGroup kind -> Separator.create []
+                            | _ -> ()
+
+                            menuItem command
+
+                            if command.Msg = ChooseOpen true then
+                                MenuItem.create [
+                                    MenuItem.header "Open _recent"
+                                    MenuItem.isEnabled (not model.Recent.IsEmpty)
+                                    MenuItem.viewItems [
+                                        for path in model.Recent do
+                                            MenuItem.create [
+                                                MenuItem.header path
+                                                // Gone from disk: shown, not taken.
+                                                MenuItem.isEnabled (File.Exists path || Directory.Exists path)
+                                                MenuItem.onClick ((fun _ -> dispatch (OpenTab path)), SubPatchOptions.Always)
+                                            ]
+                                        Separator.create []
+                                        MenuItem.create [
+                                            MenuItem.header "Remove _missing"
+                                            MenuItem.onClick ((fun _ -> dispatch (ForgetRecent true)), SubPatchOptions.Always)
+                                        ]
+                                        MenuItem.create [
+                                            MenuItem.header "_Clear"
+                                            MenuItem.onClick ((fun _ -> dispatch (ForgetRecent false)), SubPatchOptions.Always)
+                                        ]
+                                    ]
+                                ]
+                        if name = "_View" then
+                            Separator.create []
+                            MenuItem.create [
+                                MenuItem.header "_Theme"
+                                MenuItem.viewItems [
+                                    themeItem Preferences.Light "_Light"
+                                    themeItem Preferences.Dark "_Dark"
+                                    themeItem Preferences.FollowSystem "Follow _system"
+                                ]
+                            ]
+                    ]
+                ]
+        ]
+
     let menuBar =
         Menu.create [
             Menu.verticalAlignment VerticalAlignment.Center
-            Menu.viewItems [
-                for name in menus do
-                    MenuItem.create [
-                        MenuItem.header name
-                        MenuItem.viewItems [
-                            for command in commands |> List.filter (fun c -> c.Menu = name) do
-                                match command.Msg with
-                                | Grid kind when kind = GridCommand.Copy || GridCommand.startsGroup kind -> Separator.create []
-                                | _ -> ()
-
-                                menuItem command
-
-                                if command.Msg = ChooseOpen true then
-                                    MenuItem.create [
-                                        MenuItem.header "Open _recent"
-                                        MenuItem.isEnabled (not model.Recent.IsEmpty)
-                                        MenuItem.viewItems [
-                                            for path in model.Recent do
-                                                MenuItem.create [
-                                                    MenuItem.header path
-                                                    // Gone from disk: shown, not taken.
-                                                    MenuItem.isEnabled (File.Exists path || Directory.Exists path)
-                                                    MenuItem.onClick ((fun _ -> dispatch (OpenTab path)), SubPatchOptions.Always)
-                                                ]
-                                            Separator.create []
-                                            MenuItem.create [
-                                                MenuItem.header "Remove _missing"
-                                                MenuItem.onClick ((fun _ -> dispatch (ForgetRecent true)), SubPatchOptions.Always)
-                                            ]
-                                            MenuItem.create [
-                                                MenuItem.header "_Clear"
-                                                MenuItem.onClick ((fun _ -> dispatch (ForgetRecent false)), SubPatchOptions.Always)
-                                            ]
-                                        ]
-                                    ]
-                            if name = "_View" then
-                                Separator.create []
-                                MenuItem.create [
-                                    MenuItem.header "_Theme"
-                                    MenuItem.viewItems [
-                                        themeItem Preferences.Light "_Light"
-                                        themeItem Preferences.Dark "_Dark"
-                                        themeItem Preferences.FollowSystem "Follow _system"
-                                    ]
-                                ]
-                        ]
-                    ]
-            ]
+            Menu.viewItems (
+                if model.MenuBar then
+                    menuItems
+                else
+                    // PyCharm's main menu: one button that holds them all; Alt and a menu's
+                    // letter still opens that menu.
+                    [ MenuItem.create [
+                          MenuItem.name "main menu"
+                          MenuItem.header (icon look "M2.5,4 H13.5 M2.5,8 H13.5 M2.5,12 H13.5" false look.Text true)
+                          MenuItem.tip "Main menu"
+                          MenuItem.viewItems menuItems
+                      ] ]
+            )
         ]
 
     /// A command's button on the bar: its icon alone, or with a word beside it.
@@ -3303,19 +3356,39 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                                 statusText $"Marey {Project.mareyVersion}" look.Dim
                             ]
                         ]
-                        // Something under way, a run or an export, which Cancel ends.
-                        ProgressBar.create [
-                            ProgressBar.dock Dock.Left
-                            ProgressBar.isIndeterminate true
-                            ProgressBar.isVisible (model.Running || model.Exporting.IsSome)
-                            ProgressBar.width Tokens.Width.label
-                            ProgressBar.minWidth 0.0
-                            ProgressBar.height Tokens.Space.s1
-                            ProgressBar.minHeight 0.0
-                            ProgressBar.verticalAlignment VerticalAlignment.Center
-                            ProgressBar.margin (Thickness(0.0, 0.0, Tokens.Space.s2, 0.0))
+                        // At the left, where PyCharm has its breadcrumb: the workspace, the
+                        // script, the figure on screen.
+                        StackPanel.create [
+                            StackPanel.dock Dock.Left
+                            StackPanel.orientation Orientation.Horizontal
+                            StackPanel.spacing Tokens.Space.s1
+                            StackPanel.children [
+                                for i, crumb in List.indexed (breadcrumb model) do
+                                    if i > 0 then statusText "›" look.Roles.Faint
+                                    statusText crumb (if i = 0 then look.Text else look.Dim)
+                            ]
                         ]
-                        statusText model.Status look.Text
+                        // What is under way and what the last thing done came to, beside the
+                        // rest at the right, as PyCharm shows its background tasks.
+                        StackPanel.create [
+                            StackPanel.orientation Orientation.Horizontal
+                            StackPanel.horizontalAlignment HorizontalAlignment.Right
+                            StackPanel.margin (Thickness(Tokens.Space.s4, 0.0))
+                            StackPanel.children [
+                                // Something under way, a run or an export, which Cancel ends.
+                                ProgressBar.create [
+                                    ProgressBar.isIndeterminate true
+                                    ProgressBar.isVisible (model.Running || model.Exporting.IsSome)
+                                    ProgressBar.width Tokens.Width.label
+                                    ProgressBar.minWidth 0.0
+                                    ProgressBar.height Tokens.Space.s1
+                                    ProgressBar.minHeight 0.0
+                                    ProgressBar.verticalAlignment VerticalAlignment.Center
+                                    ProgressBar.margin (Thickness(0.0, 0.0, Tokens.Space.s2, 0.0))
+                                ]
+                                statusText model.Status look.Text
+                            ]
+                        ]
                     ]
                 ]
             )
@@ -3711,7 +3784,9 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
 
     /// One entry of the figure list: its thumbnail, its name, and its run and time.
     let entryView (listed: Gallery.Listed) : IView =
-        let e, live = listed.Entry, listed.Live
+        // Everything from the item: the template keeps this function's first closure.
+        let e, live, look = listed.Entry, listed.Live, listed.Look
+        let brush (c: Color) = SolidColorBrush c
 
         let item (header: string) (msg: Msg) : IView =
             MenuItem.create [ MenuItem.header header; MenuItem.onClick ((fun _ -> dispatch msg), SubPatchOptions.Always) ]
@@ -3813,11 +3888,14 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                         ]
                         ListBox.create [
                             ListBox.name "figure list"
+                            ListBox.classes [ "figures" ]
                             ListBox.background Brushes.Transparent
                             ListBox.padding (Thickness(Tokens.Space.s1))
-                            ListBox.dataItems (Gallery.listed model.Gallery)
+                            ListBox.dataItems (Gallery.listed look model.Gallery)
                             ListBox.itemTemplate (DataTemplateView<Gallery.Listed>.create entryView)
-                            ListBox.selectedIndex shown
+                            // By the item, which changes with the items, so a change of theme
+                            // that draws every entry anew keeps the one chosen.
+                            ListBox.selectedItem (Gallery.listed look model.Gallery |> List.tryItem shown |> Option.toObj)
                             ListBox.onSelectionChanged (
                                 (fun e ->
                                     match e.Source with
@@ -4345,6 +4423,24 @@ let private subscriptions (env: Env) (host: Control) (titled: string -> unit) (e
                     | Some c when c.Enabled model && (not c.InGrid || inGrid ()) && (not c.InEditor || inEditor ()) ->
                         e.Handled <- true
                         dispatch c.Msg
+                    | _ when e.KeyModifiers = KeyModifiers.Alt ->
+                        // Under ☰, Alt and a menu's letter opens that menu, as the bar's access
+                        // keys would.
+                        let main =
+                            host.GetVisualDescendants() |> Seq.tryPick (function :? MenuItem as m when m.Name = "main menu" -> Some m | _ -> None)
+
+                        match main, menuWithLetter e.Key with
+                        | Some main, Some name ->
+                            e.Handled <- true
+                            main.IsSubMenuOpen <- true
+
+                            Dispatcher.UIThread.Post(fun () ->
+                                main.Items
+                                |> Seq.tryPick (function :? MenuItem as m when string m.Header = name -> Some m | _ -> None)
+                                |> Option.iter (fun m ->
+                                    m.IsSubMenuOpen <- true
+                                    m.Focus() |> ignore))
+                        | _ -> ()
                     | _ -> ())
 
         let detach () =

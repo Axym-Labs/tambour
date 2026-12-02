@@ -63,6 +63,8 @@ type Preferences =
       ActionsOpen: bool
       /// Whether the figure list beside the figure is shown.
       FiguresOpen: bool
+      /// Whether the menus are a bar of their own rather than behind ☰, as PyCharm offers.
+      MenuBar: bool
       /// The editor's type size, in px.
       EditorSize: float
       /// Whether typing an opener puts in its closer.
@@ -94,6 +96,7 @@ let defaults =
       BottomOpen = true
       ActionsOpen = true
       FiguresOpen = true
+      MenuBar = false
       EditorSize = 14.0
       AutoClose = true
       Ligatures = true
@@ -187,6 +190,10 @@ let read (directory: string) : Preferences =
           BottomOpen = flag "bottom"
           ActionsOpen = flag "actions"
           FiguresOpen = flag "figures"
+          MenuBar =
+            (match root.TryGetProperty "menuBar" with
+             | true, b -> b.ValueKind = JsonValueKind.True
+             | _ -> false)
           EditorSize = number "editorSize" defaults.EditorSize editorSizes
           AutoClose = flag "autoClose"
           Ligatures = flag "ligatures"
@@ -225,6 +232,7 @@ let write (directory: string) (preferences: Preferences) =
               "bottom", box preferences.BottomOpen
               "actions", box preferences.ActionsOpen
               "figures", box preferences.FiguresOpen
+              "menuBar", box preferences.MenuBar
               "editorSize", box preferences.EditorSize
               "autoClose", box preferences.AutoClose
               "ligatures", box preferences.Ligatures

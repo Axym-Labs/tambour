@@ -287,6 +287,47 @@ let ``in PyCharm's keymap, PyCharm's keys run the script and show the tool windo
     finally
         Preferences.Live.Current <- { Preferences.Live.Current with Keymap = Preferences.TambourKeys }
 
+/// PyCharm's main menu: one ☰ holding the menus, Alt and a menu's letter opening that menu; the
+/// menus as a bar again from View; and the breadcrumb in the status bar.
+[<AvaloniaFact>]
+let ``the menus sit behind ☰, open by their letters, and become a bar from View`` () =
+    let window = new Shell.MainWindow("open Marey.UnitsOfMeasure\nlet fig = Chart.lineIn U.second U.metre [| 0.0<s>; 1.0<s> |] [| 0.0<m>; 1.0<m> |]\n")
+    window.Show()
+    Dispatcher.UIThread.RunJobs()
+    let menu () = window.GetVisualDescendants().OfType<Menu>().Single()
+    let top () = (menu ()).Items.OfType<MenuItem>() |> List.ofSeq
+    Assert.Equal<string list>([ "main menu" ], top () |> List.map (fun m -> m.Name))
+    let main = (top ()).Head
+    Assert.Equal<string list>(Shell.menus, main.Items.OfType<MenuItem>() |> Seq.map (fun m -> string m.Header) |> List.ofSeq)
+    Assert.Equal(Some "F_igure", Shell.menuWithLetter Key.I)
+    Assert.Equal(Some "_File", Shell.menuWithLetter Key.F)
+    Assert.Equal<string list>(List.distinct (Shell.menus |> List.map (fun n -> n.[n.IndexOf '_' + 1 ..].Substring(0, 1).ToUpperInvariant())), Shell.menus |> List.map (fun n -> n.[n.IndexOf '_' + 1 ..].Substring(0, 1).ToUpperInvariant()))
+
+    window.KeyPress(Key.I, RawInputModifiers.Alt, PhysicalKey.I, "i")
+    Dispatcher.UIThread.RunJobs()
+    Assert.True(main.IsSubMenuOpen, "Alt+I did not open the main menu")
+    let figure = main.Items.OfType<MenuItem>().Single(fun m -> string m.Header = "F_igure")
+    Assert.True(figure.IsSubMenuOpen, "Alt+I did not open the Figure menu")
+    main.Close()
+    Dispatcher.UIThread.RunJobs()
+
+    // The breadcrumb: the script, then the figure once a run binds it.
+    let crumbs () = window.GetVisualDescendants().OfType<TextBlock>() |> Seq.map (fun t -> t.Text) |> List.ofSeq
+    Assert.Contains("untitled", crumbs ())
+    pumpUntil 60.0 "the workers' start" (fun () -> window.Started.IsCompleted)
+    window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
+    pumpUntil 30.0 "the figure in the breadcrumb" (fun () -> Shell.breadcrumb window.Workspaces.[0].Model = [ "untitled"; "fig" ])
+    Dispatcher.UIThread.RunJobs()
+    Assert.Contains("fig", crumbs ())
+
+    // As a bar, from View: the menus at the top, by their letters as before.
+    window.Workspaces.[0].Post Shell.ToggleMenuBar
+    Dispatcher.UIThread.RunJobs()
+    Assert.Equal<string list>(Shell.menus, top () |> List.map (fun m -> string m.Header))
+    window.Workspaces.[0].Post Shell.ToggleMenuBar
+    Dispatcher.UIThread.RunJobs()
+    window.Close()
+
 /// A Marey call short of its witnesses offers its fix on Ctrl+., in its tooltip and its menu; the
 /// fix is one entry of the history, undone to the byte and done again.
 [<AvaloniaFact>]

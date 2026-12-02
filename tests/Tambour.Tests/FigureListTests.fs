@@ -94,11 +94,36 @@ let ``each run's figures are listed newest first, and an earlier one is shown as
     window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
     // `decay` drew the same, so its first picture gave way to the new one.
     pumpUntil 30.0 "the changed run's pictures" (fun () -> names list = [ "4:decay"; "4:rise"; "3:rise" ])
+    // The chosen entry in the theme's subtle accent, not Fluent's full one.
+    window.CaptureRenderedFrame().Dispose()
+    let chosen =
+        (list.ContainerFromIndex list.SelectedIndex).GetVisualDescendants().OfType<Avalonia.Controls.Presenters.ContentPresenter>()
+        |> Seq.find (fun p -> p.Name = "PART_ContentPresenter")
+    Assert.Equal(Some window.Workspaces.[0].Model.Look.Roles.AccentSubtle, (match chosen.Background with :? Avalonia.Media.ISolidColorBrush as b -> Some b.Color | _ -> None))
+
     // The live run's two say so; the earlier one gives its time.
     pumpUntil 5.0 "the live ones marked" (fun () ->
         window.CaptureRenderedFrame().Dispose()
         list.GetVisualDescendants().OfType<TextBlock>().Count(fun t -> t.Text = "now") = 2)
     save window "figure-list.png"
+
+    // A change of theme draws every entry anew in it, the chosen one still chosen.
+    let theme = App.Theme
+    App.Choose Preferences.Dark
+    let dark = Palette.dark
+
+    pumpUntil 5.0 "the list in the dark theme" (fun () ->
+        window.CaptureRenderedFrame().Dispose()
+        let now = list.GetVisualDescendants().OfType<TextBlock>().Where(fun t -> t.Text = "now") |> List.ofSeq
+        let presenter =
+            match list.ContainerFromIndex list.SelectedIndex with
+            | null -> None
+            | c -> c.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.ContentPresenter>() |> Seq.tryFind (fun p -> p.Name = "PART_ContentPresenter")
+        now.Length = 2
+        && now |> List.forall (fun t -> match t.Foreground with :? Avalonia.Media.ISolidColorBrush as b -> b.Color = dark.Text | _ -> false)
+        && (match presenter |> Option.map (fun p -> p.Background) with Some(:? Avalonia.Media.ISolidColorBrush as b) -> b.Color = dark.Roles.AccentSubtle | _ -> false))
+
+    App.Choose theme
 
     // An earlier figure, chosen in the list: its picture in place of the live pane, and the
     // export of the live figure not offered for it.

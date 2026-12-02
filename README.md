@@ -23,8 +23,10 @@ pointer and shows a live figure's controls. File → Export figure… writes PNG
 format the save dialog's file type, through Marey's own backends, never through a capture of the
 window.
 
-**The window** is laid out as PyCharm's: the menus at the left of the toolbar, and at its right the
-script that runs with Run and Stop, Find action and the preferences. Stripes of tool window buttons
+**The window** is laid out as PyCharm's: the menus behind ☰ at the left of the toolbar (Alt and a
+menu's letter opens it; View → Main menu as a bar puts them back in a bar), and at its right the
+script that runs with Run and Stop, Find action and the preferences. The status bar begins with
+where you are: the workspace, the script, the figure on screen. Stripes of tool window buttons
 along the edges open the files (Alt+1), the output (Alt+4), the problems (Alt+6) and the figure
 list, each closing again on a second press.
 
