@@ -1177,3 +1177,74 @@ let ``a bundle keeps its figure as a thumbnail, and an unchanged save leaves it 
     Assert.Equal(written, File.GetLastWriteTimeUtc file)
     closeAll window
     Assert.Equal(written, File.GetLastWriteTimeUtc file)
+
+/// Gate 20 (a) and (d): a `.tambour` of 0.3.0, one script and no open tabs named, opens with its
+/// one script; given three scripts and two tables, saved and opened again it has the same open
+/// scripts in their order, the same one in front, the same texts, its tables, and a table's tab
+/// closed stays closed.
+[<AvaloniaFact>]
+let ``a bundle of several scripts and tables comes back with its tabs, and one from before opens`` () =
+    let source = (Directory.CreateTempSubdirectory "tambour-bundle-scripts").FullName
+    Project.makeWorkspace source
+    Tambour.Data.Csv.writeFile (Path.Combine(source, "tables", "runs.csv")) (trial "runs" "auc")
+    Tambour.Data.Csv.writeFile (Path.Combine(source, "tables", "dark.csv")) (trial "dark" "level")
+    File.WriteAllText(Path.Combine(source, "calibration.fsx"), "let gain = 2.0\n")
+    File.WriteAllText(Path.Combine(source, "analysis.fsx"), "let n = runs.Length\n")
+    // workspace.json as 0.3.0 wrote it: no open tabs, no closed tables.
+    let old =
+        """{ "Script": "calibration.fsx", "Marey": "1.1.0", "Skia": { "Dpi": 96, "FontFiles": [] }, "Split": 0.5, "Bottom": 0, "Columns": [], "Uncertainty": [] }"""
+
+    File.WriteAllText(Path.Combine(source, Project.WorkspaceFile), old)
+    let file = Path.Combine((Directory.CreateTempSubdirectory "tambour-bundle-scripts-out").FullName, "experiment.tambour")
+    Bundle.pack source file
+
+    let window = new Shell.MainWindow("", Some file)
+    window.Show()
+    pumpUntil 10.0 "the bundle" (fun () -> (editorOf window).Text = "let gain = 2.0\n")
+    let w = window.Active
+    let dir = Bundle.cacheOf file
+    let at name = Path.Combine(dir, name)
+    Assert.Equal<string list>([ at "calibration.fsx" ], w.Scripts)
+    Assert.Equal<string list>([ "dark"; "runs" ], w.Tables |> List.map (fun t -> t.Name) |> List.sort)
+
+    window.Post(Shell.OpenTab(at "analysis.fsx"))
+    pumpUntil 10.0 "analysis in front" (fun () -> w.Model.Path = Some(at "analysis.fsx"))
+    window.Post(Shell.NewScriptNamed "figures")
+    pumpUntil 10.0 "figures in front" (fun () -> w.Model.Path = Some(at "figures.fsx"))
+    window.Post(Shell.Edited({ Offset = 0; Removed = ""; Inserted = "let title = \"dark\"\n" }, "let title = \"dark\"\n"))
+    window.Post(Shell.MoveScript(at "figures.fsx", -1))
+    window.Post(Shell.Activate(at "analysis.fsx"))
+    let dark = w.Model.Tables |> List.findIndex (fun t -> t.Table.Name = "dark")
+    window.Post(Shell.SelectTab(dark + 1))
+    window.Post(Shell.CloseTable "dark")
+    Dispatcher.UIThread.RunJobs()
+    window.Post Shell.Save
+    pumpUntil 10.0 "saved" (fun () -> w.Unsaved.IsEmpty)
+    closeAll window
+
+    let again = new Shell.MainWindow("", Some file)
+    again.Show()
+    let w = again.Active
+    let dir = Bundle.cacheOf file
+    let at name = Path.Combine(dir, name)
+    pumpUntil 10.0 "analysis in front again" (fun () -> w.Model.Path = Some(at "analysis.fsx"))
+    Assert.Equal<string list>([ at "calibration.fsx"; at "figures.fsx"; at "analysis.fsx" ], w.Scripts)
+    Assert.Equal<Set<string>>(set [ "dark" ], w.Model.ClosedTables)
+    again.Post(Shell.Activate(at "figures.fsx"))
+    Dispatcher.UIThread.RunJobs()
+    Assert.Equal("let title = \"dark\"\n", w.Model.Script)
+
+    match Environment.GetEnvironmentVariable "TAMBOUR_CHECK_OUT" with
+    | null
+    | "" -> ()
+    | out ->
+        if not w.Model.FilesOpen then again.Post Shell.ToggleFiles
+        again.Post(Shell.SelectTab((w.Model.Tables |> List.findIndex (fun t -> t.Table.Name = "runs")) + 1))
+        Dispatcher.UIThread.RunJobs()
+        again.Width <- 1280.0
+        again.Height <- 800.0
+        again.CaptureRenderedFrame().Dispose()
+        use frame = again.CaptureRenderedFrame()
+        frame.Save(Path.Combine(out, "workspace.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default)
+
+    closeAll again

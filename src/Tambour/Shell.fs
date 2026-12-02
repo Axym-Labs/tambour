@@ -324,6 +324,9 @@ and Model =
       /// The open scripts not in front, by path. One in `Order` and not here is read from its file
       /// when it is first chosen.
       Parked: Map<string, Parked>
+      /// The tables whose tabs are closed: still the workspace's, and its scripts', but not in the
+      /// editor area until shown again.
+      ClosedTables: Set<string>
       Figures: FigureInfo[]
       Selected: int
       Picture: Picture
@@ -434,6 +437,10 @@ type Msg =
     | Activate of path: string
     /// Closes an open script of the workspace that is not the one in front.
     | CloseScript of path: string
+    /// Closes a table's tab; the table stays the workspace's.
+    | CloseTable of string
+    /// Moves an open script's tab by so many places.
+    | MoveScript of path: string * by: int
     /// Closes a script put aside, its changes saved first or dropped as answered.
     | CloseScriptAs of path: string * Unsaved
     /// A new script of the workspace, by the name asked for.
@@ -629,6 +636,7 @@ let init (workers: LazyWorkers) (script: string) () : Model * Cmd<Msg> =
       Workers = workers
       Order = []
       Parked = Map.empty
+      ClosedTables = Set.empty
       Figures = [||]
       Selected = -1
       Picture = null
@@ -914,6 +922,7 @@ let private writeProject (model: Model) =
             { settings with
                 Script = Path.GetFileName path
                 Open = openScripts model |> List.filter (fun p -> Path.GetDirectoryName p = dir) |> List.map Path.GetFileName |> Array.ofList
+                Closed = model.ClosedTables |> Set.filter (fun n -> model.Tables |> List.exists (fun t -> t.Table.Name = n)) |> Array.ofSeq
                 Marey = Project.mareyVersion
                 Split = model.Split
                 Bottom = model.Bottom
@@ -1260,6 +1269,8 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
                 let order = openScripts model
                 let order = if List.contains path order then order else order @ [ path ]
                 let next = unpark p { model with Order = order; Parked = model.Parked.Add(front, park model).Remove path; Tab = 0 }
+                // The open tabs, and which is in front, are kept as a layout is.
+                writeProject next
                 // A script opened now runs, as opening a workspace runs its script.
                 next, (if Array.isEmpty p.Figures && not p.Running && p.Output = "" then Cmd.ofMsg Run else Cmd.none)
     | CloseScript path when model.Path = Some path ->
@@ -1285,7 +1296,9 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
                     model.Bundle |> Option.iter (Bundle.sync >> ignore)
 
                 (p.Workers :> IDisposable).Dispose()
-                { model with Parked = model.Parked.Remove path; Order = model.Order |> List.filter ((<>) path) }, Cmd.none
+                let next = { model with Parked = model.Parked.Remove path; Order = model.Order |> List.filter ((<>) path) }
+                writeProject next
+                next, Cmd.none
             with e ->
                 { model with Status = $"not saved: {e.Message}" }, Cmd.none
         | None -> { model with Order = model.Order |> List.filter ((<>) path) }, Cmd.none
@@ -1780,6 +1793,7 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
                 Settings = opened.Settings
                 Bundle = bundle
                 Files = (match opened.Project with Some dir -> Project.scripts dir |> Array.map (fun n -> Path.Combine(dir, n)) |> List.ofArray | None -> [])
+                ClosedTables = (match opened.Settings with Some s -> Set.ofArray s.Closed | None -> Set.empty)
                 // The scripts open when it was saved, in their order, those still there; the others
                 // are read when first chosen.
                 Order =
@@ -1957,7 +1971,29 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         send model (Request.Export { Format = format; Width = width; Height = height; Skia = skiaOf model })
     | ExportTo _ -> { model with Status = "there is no figure to export" }, Cmd.none
     | Dismissed -> model, Cmd.none
-    | SelectTab tab -> { model with Tab = tab; Header = None }, Cmd.none
+    | SelectTab tab ->
+        // A table shown has its tab again.
+        let closed =
+            match List.tryItem (tab - 1) model.Tables with
+            | Some s when tab > 0 -> model.ClosedTables.Remove s.Table.Name
+            | _ -> model.ClosedTables
+
+        { model with Tab = tab; Header = None; ClosedTables = closed }, Cmd.none
+    | CloseTable name ->
+        let shown = List.tryItem (model.Tab - 1) model.Tables |> Option.exists (fun s -> model.Tab > 0 && s.Table.Name = name)
+        let next = { model with ClosedTables = model.ClosedTables.Add name; Tab = (if shown then 0 else model.Tab); Header = (if shown then None else model.Header) }
+        writeProject next
+        next, Cmd.none
+    | MoveScript(path, by) ->
+        let order = openScripts model
+
+        match List.tryFindIndex ((=) path) order with
+        | Some i ->
+            let j = Math.Clamp(i + by, 0, order.Length - 1)
+            let next = { model with Order = List.insertAt j path (List.removeAt i order) }
+            writeProject next
+            next, Cmd.none
+        | None -> model, Cmd.none
     | TableEdited edits -> tableEdited edits model
     | EditHeader(table, column) ->
         let header =
@@ -4051,14 +4087,24 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
             ]
 
         rowButton
-            false
+            (model.Tab = tab)
             t.Name
             (fun () -> dispatch (SelectTab tab))
             [ menuItemOf "_Show" (SelectTab tab)
               menuItemOf "_Rename…" (RenameTable t.Name)
               menuItemOf "_Duplicate" (DuplicateTable t.Name)
               menuItemOf "Re_move" (RemoveTable t.Name) ]
-            (listRow Tokens.Space.s5 tableGlyph t.Name look.Text false (Some size))
+            (listRow 0.0 tableGlyph t.Name (if model.ClosedTables.Contains t.Name then look.Dim else look.Text) (model.Tab = tab) (Some size))
+
+    /// A group's name in the project's list: Scripts, Tables.
+    let groupLabel (text: string) : IView =
+        TextBlock.create [
+            TextBlock.text text
+            TextBlock.fontSize Tokens.Type.small
+            TextBlock.fontWeight FontWeight.SemiBold
+            TextBlock.foreground (brush look.Dim)
+            TextBlock.margin (Thickness(Tokens.Space.s2, Tokens.Space.s2, 0.0, Tokens.Space.s1))
+        ]
 
     let filesPanel (dir: string) : IView =
         Border.create [
@@ -4102,12 +4148,17 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                                 StackPanel.create [
                                     StackPanel.margin (Thickness Tokens.Space.s2)
                                     StackPanel.children [
+                                        // The workspace's scripts, then its tables, which every
+                                        // script reads.
+                                        groupLabel "Scripts"
                                         for f in model.Files do
                                             fileItem f
 
-                                            if model.Path = Some f then
-                                                for i, t in List.indexed model.Tables do
-                                                    tableItem (i + 1) t.Table
+                                        if not model.Tables.IsEmpty then
+                                            groupLabel "Tables"
+
+                                            for i, t in List.indexed model.Tables do
+                                                tableItem (i + 1) t.Table
                                     ]
                                 ]
                             )
@@ -4417,6 +4468,8 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                     ContextMenu.create [
                         ContextMenu.viewItems [
                             MenuItem.create [ MenuItem.header "_Close"; MenuItem.isEnabled ((openScripts model).Length > 1); MenuItem.onClick ((fun _ -> dispatch (CloseScript path)), SubPatchOptions.Always) ]
+                            MenuItem.create [ MenuItem.header "Move _left"; MenuItem.isEnabled (List.tryHead (openScripts model) <> Some path); MenuItem.onClick ((fun _ -> dispatch (MoveScript(path, -1))), SubPatchOptions.Always) ]
+                            MenuItem.create [ MenuItem.header "Move _right"; MenuItem.isEnabled (List.tryLast (openScripts model) <> Some path); MenuItem.onClick ((fun _ -> dispatch (MoveScript(path, 1))), SubPatchOptions.Always) ]
                         ]
                     ]
                 )
@@ -4439,7 +4492,17 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                   for p in scripts do
                       scriptTab p
               for i, source in List.indexed model.Tables do
-                  paneTab source.Table.Name (Some tableGlyph) None (model.Tab = i + 1) (fun () -> dispatch (SelectTab(i + 1)))
+                  if not (model.ClosedTables.Contains source.Table.Name) then
+                      Panel.create [
+                          Panel.contextMenu (
+                              ContextMenu.create [
+                                  ContextMenu.viewItems [
+                                      MenuItem.create [ MenuItem.header "_Close"; MenuItem.onClick ((fun _ -> dispatch (CloseTable source.Table.Name)), SubPatchOptions.Always) ]
+                                  ]
+                              ]
+                          )
+                          Panel.children [ paneTab source.Table.Name (Some tableGlyph) None (model.Tab = i + 1) (fun () -> dispatch (SelectTab(i + 1))) ]
+                      ]
               for i, o in List.indexed model.Sources do
                   Panel.create [
                       ToolTip.tip o.Tip
@@ -4449,7 +4512,9 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
             [ if not model.Back.IsEmpty then
                   paneAction "M9.5,4 L5.5,8 L9.5,12" (tipOf "Go back" "Go _back") false (fun () -> dispatch GoBack)
               if model.Tab > 0 then
-                  ()
+                  match List.tryItem (model.Tab - 1) model.Tables with
+                  | Some source -> paneAction "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5" "Close this table's tab" false (fun () -> dispatch (CloseTable source.Table.Name))
+                  | None -> ()
               elif model.Shown > 0 then
                   paneAction "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5" "Close this source" false (fun () -> dispatch (CloseSource model.Shown))
               else
@@ -5513,7 +5578,7 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
             workspaces
             |> Seq.iteri (fun i w ->
                 let shown = i = active
-                let name = TextBlock(Text = w.ScriptName, VerticalAlignment = VerticalAlignment.Center, Foreground = SolidColorBrush(if shown then look.Text else look.Dim))
+                let name = TextBlock(Text = w.TabName, VerticalAlignment = VerticalAlignment.Center, Foreground = SolidColorBrush(if shown then look.Text else look.Dim))
                 let close = quiet (mark "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5" look.Dim) (tipOf "Close tab" "_Close tab")
                 close.Click.Add(fun _ -> closeTab w |> ignore)
                 let row = StackPanel(Orientation = Orientation.Horizontal, Spacing = Tokens.Space.s2)
@@ -5673,7 +5738,7 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
                 [ for win in List.ofSeq group.Windows do
                       for (w: Workspace) in (win :?> MainWindow).Workspaces do
                           if not (obj.ReferenceEquals(w, self ())) then
-                              for t in w.Tables -> w.ScriptName, t ]
+                              for t in w.Tables -> w.TabName, t ]
           PickTable = fun choices -> pickTable choices }
 
     /// The Preferences dialog, over this window, with the commands' shortcuts to show and change.
