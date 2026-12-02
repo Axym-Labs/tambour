@@ -130,8 +130,8 @@ let ``a run's figure arrives as a scene Marey's wire format reads back`` () : Ta
     }
 
 /// The figure list's pictures: after a run's scene, one snapshot per figure in the order bound,
-/// the one on screen the very bytes of its scene, the others laid out at the same size; none
-/// for a run that failed.
+/// at the pane's width in the shape of 16:10 (at 640 × 400 the one on screen is the very bytes of
+/// its scene); none for a run that failed.
 [<Fact>]
 let ``a run sends a snapshot of each of its figures after its scene, and a failed run none`` () : Task =
     task {
@@ -158,6 +158,23 @@ let ``a run sends a snapshot of each of its figures after its scene, and a faile
         for f in [ first; second ] do
             Assert.Equal((frame.Width, frame.Height), (f.Width, f.Height))
             Assert.True(Result.isOk (Wire.decodeWith f.Bytes), $"snapshot {f.Figure} does not decode")
+
+        // A tall pane, and one squeezed while hidden behind a table: the list's pictures keep
+        // the shape of 16:10, at the pane's width where that is wide enough to read.
+        for w, h, expected in [ 900.0, 1400.0, (900.0, 562.5); 40.0, 900.0, (640.0, 400.0) ] do
+            do! workers.SendAsync(Request.Live { Kind = "size"; Args = [| w; h |] })
+            let! again, _ = run workers two
+            Assert.True(again.Ok)
+            let! _ = until workers 30.0 scene
+            let! a, _ = until workers 30.0 snapshot
+            let! b, _ = until workers 30.0 snapshot
+
+            for f in [ a; b ] do
+                Assert.Equal(expected, (f.Width, f.Height))
+                Assert.True(Result.isOk (Wire.decodeWith f.Bytes), $"snapshot {f.Figure} does not decode")
+
+        // The other tests share these workers, at the size they began with.
+        do! workers.SendAsync(Request.Live { Kind = "size"; Args = [| 640.0; 400.0 |] })
 
         // A run that does not compile keeps the figures and sends no picture of them again.
         let! failed, _ = run workers "let broken : int = \"text\"\n"

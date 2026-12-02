@@ -3537,9 +3537,23 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                             StackPanel.children actions
                         ]
                         StackPanel.create [
+                            StackPanel.dock Dock.Right
                             StackPanel.orientation Orientation.Horizontal
-                            StackPanel.spacing Tokens.Space.s4
-                            StackPanel.children (tabs @ after)
+                            StackPanel.margin (Thickness(Tokens.Space.s2, 0.0))
+                            StackPanel.children after
+                        ]
+                        // The tabs take what is left, and scroll there when they are more than
+                        // fits, rather than run under what is beside them.
+                        ScrollViewer.create [
+                            ScrollViewer.horizontalScrollBarVisibility Primitives.ScrollBarVisibility.Auto
+                            ScrollViewer.verticalScrollBarVisibility Primitives.ScrollBarVisibility.Disabled
+                            ScrollViewer.content (
+                                StackPanel.create [
+                                    StackPanel.orientation Orientation.Horizontal
+                                    StackPanel.spacing Tokens.Space.s4
+                                    StackPanel.children tabs
+                                ]
+                            )
                         ]
                     ]
                 ]
@@ -3786,6 +3800,7 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
             ]
 
         Button.create [
+            Button.name "add table"
             Button.background Brushes.Transparent
             Button.height Tokens.Height.controlSm
             Button.minHeight 0.0

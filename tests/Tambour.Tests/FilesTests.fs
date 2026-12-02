@@ -363,3 +363,36 @@ let ``a project opens its own script or a new one, never the prelude`` () =
     File.WriteAllText(Path.Combine(dir, "zeta.fsx"), "let x = 1\n")
     Assert.Equal(Path.Combine(dir, "zeta.fsx"), (Project.resolve dir).Script)
     Assert.Equal<string[]>([| "zeta.fsx" |], Project.scripts dir)
+
+/// Many tables: their tabs scroll in the pane's header rather than run under Add and the pane's
+/// buttons, which stay where they are.
+[<AvaloniaFact>]
+let ``many tables' tabs scroll beside Add rather than under it`` () =
+    let window = new Shell.MainWindow("let x = 1\n")
+    window.Width <- 1280.0
+    window.Height <- 800.0
+    window.Show()
+    pumpUntil 60.0 "the workers' start" (fun () -> window.Started.IsCompleted)
+
+    for _ in 1..9 do
+        window.Post Shell.NewTable
+        Dispatcher.UIThread.RunJobs()
+
+    window.Post(Shell.SelectTab 0)
+    Dispatcher.UIThread.RunJobs()
+    window.CaptureRenderedFrame().Dispose()
+    let add = window.GetVisualDescendants().OfType<Button>().Single(fun b -> b.Name = "add table")
+    let strip = add.GetVisualAncestors().OfType<DockPanel>().First().Children.OfType<ScrollViewer>().Single()
+    let right (c: Avalonia.Controls.Control) = (Avalonia.VisualExtensions.TranslatePoint(c, Avalonia.Point(c.Bounds.Width, 0.0), window)).Value.X
+    let left (c: Avalonia.Controls.Control) = (Avalonia.VisualExtensions.TranslatePoint(c, Avalonia.Point(0.0, 0.0), window)).Value.X
+    Assert.True(strip.Extent.Width > strip.Viewport.Width, $"ten tabs fit in {strip.Viewport.Width} px, so this shows nothing")
+    Assert.True(right strip <= left add, $"the tabs end at {right strip}, Add begins at {left add}")
+
+    match Environment.GetEnvironmentVariable "TAMBOUR_CHECK_OUT" with
+    | null
+    | "" -> ()
+    | dir ->
+        use frame = window.CaptureRenderedFrame()
+        frame.Save(Path.Combine(dir, "many-tables.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default)
+
+    window.Close()
