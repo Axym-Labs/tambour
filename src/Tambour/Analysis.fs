@@ -270,6 +270,9 @@ let withoutShadowed (own: string[]) (options: string[]) =
 /// A plain identifier: what a theme, a placement or a geom is named by.
 let private identifier = Text.RegularExpressions.Regex(@"^[A-Za-z_][A-Za-z0-9_]*$")
 
+/// A time zone's id as a script may name it: `utc`, `local`, `Europe/Berlin`, `Etc/GMT+5`.
+let private zoneId = Text.RegularExpressions.Regex(@"^[A-Za-z0-9_+\-/]*$")
+
 /// The edit an action names, or why there is none.
 let actionOf (spec: ActionSpec) : Result<Tambour.Edits.Edits.Action, string> =
     let named (make: string -> Tambour.Edits.Edits.Action) =
@@ -292,6 +295,13 @@ let actionOf (spec: ActionSpec) : Result<Tambour.Edits.Edits.Action, string> =
     | "facet" -> named Tambour.Edits.Edits.Facet
     | "fit" -> Ok Tambour.Edits.Edits.Fit
     | "layer" -> named Tambour.Edits.Edits.AddLayer
+    | "time x" when isNull spec.Text || zoneId.IsMatch spec.Text -> Ok(Tambour.Edits.Edits.XTime(if isNull spec.Text then "" else spec.Text))
+    | "time x" -> Error $"time x wants a zone: utc, local or an id such as Europe/Berlin, not {spec.Text}"
+    | "logit y" -> Ok Tambour.Edits.Edits.YLogit
+    | "asinh y" -> Ok(Tambour.Edits.Edits.YAsinh(if Double.IsFinite spec.Lo && spec.Lo > 0.0 then spec.Lo else 1.0))
+    | "log colour" -> Ok Tambour.Edits.Edits.ColorLog
+    | "colorbar below" -> Ok Tambour.Edits.Edits.ColorbarBelow
+    | "rasterize" -> Ok(Tambour.Edits.Edits.Rasterized(if Double.IsFinite spec.Lo && spec.Lo > 0.0 then spec.Lo else 300.0))
     | other -> Error $"no action is called {other}"
 
 let private outcomeOf (kind: string) (outcome: Tambour.Edits.Edits.Outcome) : ActionOutcome =

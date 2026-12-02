@@ -2220,6 +2220,23 @@ let private actionsView (model: Model) (dispatch: Msg -> unit) : IView =
                 ]
             ]
 
+        /// One entry that does its own action.
+        let entry kind (header: string) (text: string) : IView =
+            MenuItem.create [
+                MenuItem.header header
+                MenuItem.isEnabled (enabled kind)
+                MenuItem.tip (tip kind)
+                MenuItem.onClick ((fun _ -> spec kind text |> Option.iter (Act >> dispatch)), SubPatchOptions.Always)
+            ]
+
+        let group (header: string) (items: IView list) : IView =
+            MenuItem.create [ MenuItem.header header; MenuItem.viewItems items ]
+
+        // The zone this machine is in, by its id, where the id is one a script can name.
+        let here =
+            let id = TimeZoneInfo.Local.Id
+            if id.Contains "/" then [ entry "time x" id id ] else []
+
         Button.create [
             Button.name "more actions"
             Button.width Tokens.Height.control
@@ -2229,19 +2246,19 @@ let private actionsView (model: Model) (dispatch: Msg -> unit) : IView =
             Button.horizontalContentAlignment HorizontalAlignment.Center
             Button.verticalContentAlignment VerticalAlignment.Center
             Button.background Brushes.Transparent
-            Button.tip "More: legend, colour by, facet by, fit"
+            Button.tip "More: legend, colour by, facet by, fit, scales, time axis, colorbar"
             Button.contextMenu (
                 ContextMenu.create [
                     ContextMenu.viewItems [
                         choices "legend" "_Legend" placements
                         choices "colour by" "_Colour by" model.Columns
                         choices "facet" "_Facet by" model.Columns
-                        MenuItem.create [
-                            MenuItem.header "_Fit"
-                            MenuItem.isEnabled (enabled "fit")
-                            MenuItem.tip (tip "fit")
-                            MenuItem.onClick ((fun _ -> spec "fit" "" |> Option.iter (Act >> dispatch)), SubPatchOptions.Always)
-                        ]
+                        entry "fit" "_Fit" ""
+                        Separator.create []
+                        group "_Y scale" [ entry "log y" "_Log" ""; entry "logit y" "Lo_git" ""; entry "asinh y" "_Asinh" "" ]
+                        group "_Time on x" ([ entry "time x" "_UTC" "utc"; entry "time x" "_Local" "local" ] @ here)
+                        group "C_olour axis" [ entry "log colour" "_Log" ""; entry "colorbar below" "Colorbar _below" "" ]
+                        entry "rasterize" "_Rasterise layers" ""
                     ]
                 ]
             )

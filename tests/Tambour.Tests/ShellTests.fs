@@ -160,6 +160,17 @@ let ``an action writes the script, and the figure is run again`` () =
     pumpUntil 30.0 "the figure run again" (fun () -> not (obj.ReferenceEquals(pane.Picture, shown)))
     window.KeyPress(Key.Y, RawInputModifiers.Control, PhysicalKey.Y, null)
     pumpUntil 10.0 "the action done again" (fun () -> editor.Text = titled)
+
+    // A scale from the menu: asinh, which under Marey.UnitsOfMeasure is named in full so that its
+    // width is a plain number, and the figure is run again with it.
+    let yScale = more.ContextMenu.Items.OfType<MenuItem>().Single(fun m -> string m.Header = "_Y scale")
+    let asinh = yScale.Items.OfType<MenuItem>().Single(fun m -> string m.Header = "_Asinh")
+    pumpUntil 30.0 "asinh offered" (fun () -> asinh.IsEnabled)
+    let titledPicture = pane.Picture
+    asinh.RaiseEvent(Avalonia.Interactivity.RoutedEventArgs MenuItem.ClickEvent)
+    pumpUntil 30.0 "the asinh written" (fun () -> editor.Text.Contains "          |> Marey.Chart.withYAsinh 1.0")
+    pumpUntil 30.0 "the figure run with it" (fun () -> not (obj.ReferenceEquals(pane.Picture, titledPicture)))
+    Assert.Contains(yScale.Items.OfType<MenuItem>(), fun m -> string m.Header = "Lo_git")
     window.Close()
 
 /// Every leaf of a menu, and its parents' leaves.

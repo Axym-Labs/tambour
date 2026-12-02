@@ -27,6 +27,19 @@ type Action =
     | Fit
     /// A layer by its geom: `GeomLine`, …
     | AddLayer of string
+    /// The x axis read as instants on a calendar in a zone: `utc`, `local`, or a zone's id such as
+    /// `Europe/Berlin`.
+    | XTime of zone: string
+    /// The y axis as probabilities, on a logit scale.
+    | YLogit
+    /// The y axis on an asinh scale, linear within the width about zero.
+    | YAsinh of linearWidth: float
+    /// The colour axis on a log norm.
+    | ColorLog
+    /// The colorbar under the plot rather than beside it.
+    | ColorbarBelow
+    /// Every layer drawn as one image inside vector output, at so many dots per inch.
+    | Rasterized of dpi: float
 
 /// What an action came to.
 type Outcome =
@@ -81,6 +94,8 @@ let private newline (source: string) = if source.Contains "\r\n" then "\r\n" els
 
 let rec private headName (e: SynExpr) =
     match e with
+    | SynExpr.LongIdent(longDotId = SynLongIdent(id = marey :: (_ :: _ as ids))) when marey.idText = "Marey" ->
+        Some(ids |> List.map (fun i -> i.idText) |> String.concat ".")
     | SynExpr.Ident id -> Some id.idText
     | SynExpr.LongIdent(longDotId = SynLongIdent(id = ids)) -> Some(ids |> List.map (fun i -> i.idText) |> String.concat ".")
     | SynExpr.App(funcExpr = f; isInfix = false) -> headName f
@@ -162,6 +177,15 @@ let private find (name: string) (tree: ParsedInput) =
 let private quote (s: string) =
     "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n").Replace("\r", "\\r") + "\""
 
+/// A zone as the script names it.
+let private zone (z: string) =
+    match z.Trim() with
+    | ""
+    | "utc"
+    | "UTC" -> "TimeZone.utc"
+    | "local" -> "TimeZone.local"
+    | id -> "(TimeZone.named " + quote id + ")"
+
 let private number (x: float) =
     let s = x.ToString("R", CultureInfo.InvariantCulture)
     let s = if s.Contains "." || s.Contains "E" || s.Contains "N" || s.Contains "I" then s else s + ".0"
@@ -172,8 +196,24 @@ let private member' (name: string) =
     if name |> Seq.forall (fun c -> Char.IsLetterOrDigit c || c = '_') && not (Char.IsDigit name.[0]) then name
     else "``" + name + "``"
 
-/// A `|> Chart.with…` stage: its function's name and its text.
-let private stageFor action =
+/// Whether the script opens `Marey.UnitsOfMeasure`, whose `Chart` shadows a few of Marey's own
+/// stages with ones that take a unit first.
+let private opensUnits (tree: ParsedInput) =
+    match tree with
+    | ParsedInput.ImplFile(ParsedImplFileInput(contents = modules)) ->
+        [ for SynModuleOrNamespace(decls = decls) in modules do yield! decls ]
+        |> List.exists (function
+            | SynModuleDecl.Open(target = SynOpenDeclTarget.ModuleOrNamespace(longId = SynLongIdent(id = ids))) ->
+                match ids |> List.map (fun i -> i.idText) with
+                | [ "Marey"; "UnitsOfMeasure" ]
+                | [ "UnitsOfMeasure" ] -> true
+                | _ -> false
+            | _ -> false)
+    | _ -> false
+
+/// A `|> Chart.with…` stage: its function's name and its text. Under `Marey.UnitsOfMeasure`, a
+/// stage it shadows is named in full, so that it takes a plain number.
+let private stageFor (units: bool) action =
     match action with
     | Title t -> Some("Chart.withTitle", "Chart.withTitle " + quote t)
     | XLabel t -> Some("Chart.withXLabel", "Chart.withXLabel " + quote t)
@@ -182,10 +222,26 @@ let private stageFor action =
     | YDomain(lo, hi) -> Some("Chart.withYDomain", $"Chart.withYDomain {number lo} {number hi}")
     | ThemeIs t -> Some("Chart.withTheme", "Chart.withTheme Theme." + t)
     | Legend p -> Some("Chart.withLegend", "Chart.withLegend " + p)
+    | XTime z -> Some("Chart.withXTime", "Chart.withXTime " + zone z)
+    | YLogit -> Some("Chart.withYLogit", "Chart.withYLogit")
+    | YAsinh w -> Some("Chart.withYAsinh", (if units then "Marey." else "") + $"Chart.withYAsinh {number w}")
+    | ColorLog -> Some("Chart.withColorLog", "Chart.withColorLog")
+    | ColorbarBelow -> Some("Chart.withColorbarBelow", "Chart.withColorbarBelow")
+    | Rasterized dpi -> Some("Chart.withRasterized", $"Chart.withRasterized {number dpi}")
     | ColorBy _
     | Facet _
     | Fit
     | AddLayer _ -> None
+
+/// Stages that state the same thing, an axis's scale, so that a second replaces the first: a log
+/// y axis made logit is no longer log.
+let private families =
+    [ [ "Chart.withXLog"; "Chart.withXLogit"; "Chart.withXAsinh"; "Chart.withXSymlog"; "Chart.withXTime" ]
+      [ "Chart.withYLog"; "Chart.withYLogit"; "Chart.withYAsinh"; "Chart.withYSymlog"; "Chart.withYTime" ]
+      [ "Chart.withColorLog"; "Chart.withColorSymlog"; "Chart.withColorPower"; "Chart.withColorScaleKind" ] ]
+
+let private sameStage (a: string) (b: string) =
+    a = b || families |> List.exists (fun f -> List.contains a f && List.contains b f)
 
 /// An operation inside `plot { }`: its name, its text, and whether a second replaces the first.
 let private opFor action =
@@ -212,6 +268,7 @@ let apply (path: string) (figure: string) (action: Action) (source: string) : st
     let tree = parse path source
     let starts = lineStarts source
     let nl = newline source
+    let units = opensUnits tree
 
     match find figure tree with
     | None -> source, Refused $"the script binds no figure named {figure}"
@@ -227,7 +284,7 @@ let apply (path: string) (figure: string) (action: Action) (source: string) : st
         let inBlock =
             match site.Ops, opFor action with
             | Some ops, Some(name, text, replaces) ->
-                match ops |> List.tryFind (fun o -> headName o = Some name), stageFor action with
+                match ops |> List.tryFind (fun o -> headName o = Some name), stageFor units action with
                 | Some o, _ when replaces ->
                     if action = Fit then Some(source, Structural "the figure already fits")
                     else Some(replace o.Range text, Structural $"replaced {name} in the plot block")
@@ -240,7 +297,7 @@ let apply (path: string) (figure: string) (action: Action) (source: string) : st
         match inBlock with
         | Some result -> result
         | None ->
-            match stageFor action with
+            match stageFor units action with
             | None -> source, Refused "needs a plot { } block, and the figure is not one"
             | Some(name, text) ->
                 let recognised =
@@ -259,8 +316,10 @@ let apply (path: string) (figure: string) (action: Action) (source: string) : st
                     | [] when onOneLine -> site.Expr.Range.StartColumn
                     | [] -> indentOf source starts site.Expr.Range.StartLine
 
-                match site.Stages |> List.tryFind (fun s -> headName s = Some name) with
-                | Some _ when action = YLog -> source, Structural "the y axis is already logarithmic"
+                let textOf (s: SynExpr) = source.Substring(offset starts s.Range.Start, offset starts s.Range.End - offset starts s.Range.Start)
+
+                match site.Stages |> List.tryFind (fun s -> headName s |> Option.exists (sameStage name)) with
+                | Some s when textOf s = text -> source, Structural $"the figure already has {name}"
                 | Some s -> replace s.Range text, Structural $"replaced {name}"
                 | None when recognised -> insertLineAfter site.Expr.Range.EndLine column ("|> " + text), Structural $"added {name}"
                 | None ->
@@ -268,7 +327,7 @@ let apply (path: string) (figure: string) (action: Action) (source: string) : st
                     let column = if onOneLine then site.Expr.Range.StartColumn else indentOf source starts site.Expr.Range.StartLine
                     insertLineAfter site.Expr.Range.EndLine column ("|> " + text), Fallback $"added {name} after an expression the app does not recognise"
 
-/// The eleven actions, each with a stand-in argument, by the names the app shows them under.
+/// The actions, each with a stand-in argument, by the names the app shows them under.
 let kinds: (string * Action) list =
     [ "title", Title "title"
       "x label", XLabel "x"
@@ -280,7 +339,13 @@ let kinds: (string * Action) list =
       "colour by", ColorBy "column"
       "facet", Facet "column"
       "fit", Fit
-      "layer", AddLayer "GeomLine" ]
+      "layer", AddLayer "GeomLine"
+      "time x", XTime "utc"
+      "logit y", YLogit
+      "asinh y", YAsinh 1.0
+      "log colour", ColorLog
+      "colorbar below", ColorbarBelow
+      "rasterize", Rasterized 300.0 ]
 
 /// For each kind of action, what doing it to this figure would come to: what the panel shows as
 /// available, greyed out with a reason, or marked as the fallback.
