@@ -25,55 +25,58 @@ let private names (g: Gallery.Gallery) =
 
 [<Fact>]
 let ``each run's figures go on top, newest run first, in the order the run bound them`` () =
-    let g = Gallery.empty |> Gallery.startRun
+    let g = Gallery.empty |> Gallery.startRun "figure.fsx"
     // The pictures arrive as they are drawn, which need not be the order bound.
     let g = g |> Gallery.add (shot 1 1 "b" 1uy) |> Gallery.add (shot 1 0 "a" 2uy)
     Assert.Equal<string list>([ "1:a"; "1:b" ], names g)
-    let g = g |> Gallery.startRun |> Gallery.add (shot 2 1 "b" 3uy) |> Gallery.add (shot 2 0 "a" 4uy)
+    let g = g |> Gallery.startRun "figure.fsx" |> Gallery.add (shot 2 1 "b" 3uy) |> Gallery.add (shot 2 0 "a" 4uy)
     Assert.Equal<string list>([ "2:a"; "2:b"; "1:a"; "1:b" ], names g)
     Assert.True(g.Entries |> List.take 2 |> List.forall (Gallery.isLive g))
+    // Without the history, the list shows the last run alone.
+    Assert.Equal<string list>([ "2:a"; "2:b" ], Gallery.visible "figure.fsx" g |> List.map (fun e -> $"{e.Run}:{e.Name}"))
     Assert.False(g.Entries |> List.skip 2 |> List.exists (Gallery.isLive g))
     Assert.Equal(4, g.Entries |> List.map (fun e -> e.Id) |> List.distinct |> List.length)
 
 [<Fact>]
 let ``a figure that draws the same as its last picture replaces it, one that changed is kept beside it`` () =
-    let g = Gallery.empty |> Gallery.startRun |> Gallery.add (shot 1 0 "a" 1uy) |> Gallery.add (shot 1 1 "b" 1uy)
+    let g = Gallery.empty |> Gallery.startRun "figure.fsx" |> Gallery.add (shot 1 0 "a" 1uy) |> Gallery.add (shot 1 1 "b" 1uy)
     // Saved again unchanged: still one of each, now the newest run's.
-    let g = g |> Gallery.startRun |> Gallery.add (shot 2 0 "a" 1uy) |> Gallery.add (shot 2 1 "b" 1uy)
+    let g = g |> Gallery.startRun "figure.fsx" |> Gallery.add (shot 2 0 "a" 1uy) |> Gallery.add (shot 2 1 "b" 1uy)
     Assert.Equal<string list>([ "2:a"; "2:b" ], names g)
     // `b` changed: both of its pictures stay; `a` did not.
-    let g = g |> Gallery.startRun |> Gallery.add (shot 3 0 "a" 1uy) |> Gallery.add (shot 3 1 "b" 9uy)
+    let g = g |> Gallery.startRun "figure.fsx" |> Gallery.add (shot 3 0 "a" 1uy) |> Gallery.add (shot 3 1 "b" 9uy)
     Assert.Equal<string list>([ "3:a"; "3:b"; "2:b" ], names g)
     // Only the newest earlier picture of a name is compared: `b` back as it was two runs ago is new.
-    let g = g |> Gallery.startRun |> Gallery.add (shot 4 1 "b" 1uy)
+    let g = g |> Gallery.startRun "figure.fsx" |> Gallery.add (shot 4 1 "b" 1uy)
     Assert.Equal<string list>([ "4:b"; "3:a"; "3:b"; "2:b" ], names g)
 
 [<Fact>]
 let ``a picture of a run already past is let go, and the list keeps its newest`` () =
-    let g = { Gallery.empty with Keep = 3 } |> Gallery.startRun |> Gallery.startRun
+    let g = { Gallery.empty with Keep = 3 } |> Gallery.startRun "figure.fsx" |> Gallery.startRun "figure.fsx"
     Assert.Same(g, Gallery.add (shot 1 0 "late" 1uy) g)
     let g = [ 0..4 ] |> List.fold (fun g i -> g |> Gallery.add (shot 2 i $"f{i}" (byte i))) g
     Assert.Equal<string list>([ "2:f0"; "2:f1"; "2:f2" ], names g)
 
 [<Fact>]
 let ``deleting the figure shown shows the one that took its place, and clearing keeps the live figure`` () =
-    let g = Gallery.empty |> Gallery.startRun |> Gallery.add (shot 1 0 "a" 1uy) |> Gallery.add (shot 1 1 "b" 2uy)
-    let g = g |> Gallery.startRun |> Gallery.add (shot 2 0 "a" 3uy)
+    // In the history, where every run's figures are listed.
+    let g = { Gallery.empty with History = true } |> Gallery.startRun "figure.fsx" |> Gallery.add (shot 1 0 "a" 1uy) |> Gallery.add (shot 1 1 "b" 2uy)
+    let g = g |> Gallery.startRun "figure.fsx" |> Gallery.add (shot 2 0 "a" 3uy)
     // The worker shows figure 0 of run 2: the list's first.
-    Assert.Equal(Some 0, Gallery.shownIndex 0 g)
+    Assert.Equal(Some 0, Gallery.shownIndex "figure.fsx" 0 g)
     let earlier = g.Entries.[1]
     let g = { g with Viewing = Some earlier.Id }
-    Assert.Equal(Some 1, Gallery.shownIndex 0 g)
-    let g, next = Gallery.remove earlier.Id 0 g
+    Assert.Equal(Some 1, Gallery.shownIndex "figure.fsx" 0 g)
+    let g, next = Gallery.remove earlier.Id "figure.fsx" 0 g
     Assert.Equal<string list>([ "2:a"; "1:b" ], names g)
     Assert.Equal(Some "b", next |> Option.map (fun e -> e.Name))
     Assert.Equal(None, g.Viewing)
     // The last one shown and deleted: the one before it is shown.
     let last = List.last g.Entries
-    let g, next = Gallery.remove last.Id 0 { g with Viewing = Some last.Id }
+    let g, next = Gallery.remove last.Id "figure.fsx" 0 { g with Viewing = Some last.Id }
     Assert.Equal(Some "a", next |> Option.map (fun e -> e.Name))
     // One not shown goes without moving what is.
-    let g2, none = Gallery.remove g.Entries.[0].Id 5 g
+    let g2, none = Gallery.remove g.Entries.[0].Id "figure.fsx" 5 g
     Assert.Equal(None, none)
     Assert.Empty g2.Entries
     let cleared = Gallery.clear { g with Viewing = Some 7 }
@@ -107,8 +110,8 @@ let ``a picture's file is named after its script and figure, with nothing a file
 
 [<Fact>]
 let ``saving all writes every picture once, by script, figure and run, beside what is there`` () =
-    let g = Gallery.empty |> Gallery.startRun |> Gallery.add (shot 1 0 "a" 1uy) |> Gallery.add (shot 1 1 "b" 2uy)
-    let g = g |> Gallery.startRun |> Gallery.add (shot 2 0 "a" 3uy)
+    let g = Gallery.empty |> Gallery.startRun "figure.fsx" |> Gallery.add (shot 1 0 "a" 1uy) |> Gallery.add (shot 1 1 "b" 2uy)
+    let g = g |> Gallery.startRun "figure.fsx" |> Gallery.add (shot 2 0 "a" 3uy)
     let folder = IO.Path.Combine(IO.Path.GetTempPath(), $"tambour-gallery-{Guid.NewGuid():N}")
 
     try
@@ -121,3 +124,27 @@ let ``saving all writes every picture once, by script, figure and run, beside wh
     finally
         IO.Directory.Delete(folder, true)
 
+
+/// Each script's last run is its own: a run of one script leaves another's figures its last, the
+/// list shows the script in front's last run alone, and the history every figure; an earlier
+/// picture viewed in the history is shown by its place there.
+[<Fact>]
+let ``the list shows the front script's last run, the history every run of every script`` () =
+    let of' (script: string) run figure name pixels = { shot run figure name pixels with Script = script }
+    let g = Gallery.empty |> Gallery.startRun "a.fsx" |> Gallery.add (of' "a.fsx" 1 0 "fig" 1uy)
+    let g = g |> Gallery.startRun "b.fsx" |> Gallery.add (of' "b.fsx" 2 0 "fig" 2uy)
+    let g = g |> Gallery.startRun "a.fsx" |> Gallery.add (of' "a.fsx" 3 0 "fig" 3uy)
+    let shown script g = Gallery.visible script g |> List.map (fun e -> $"{e.Script}:{e.Run}")
+    // b's run 2 is still b's own, though a ran since.
+    Assert.Equal<string list>([ "a.fsx:3" ], shown "a.fsx" g)
+    Assert.Equal<string list>([ "b.fsx:2" ], shown "b.fsx" g)
+    Assert.True(Gallery.isLive g (g.Entries |> List.find (fun e -> e.Script = "b.fsx")))
+    // A late picture of a's run 1 is let go; one of b's run 2 is taken.
+    Assert.Same(g, Gallery.add (of' "a.fsx" 1 1 "late" 9uy) g)
+    Assert.Equal(4, (Gallery.add (of' "b.fsx" 2 1 "second" 9uy) g).Entries.Length)
+    let h = { g with History = true }
+    Assert.Equal<string list>([ "a.fsx:3"; "b.fsx:2"; "a.fsx:1" ], shown "a.fsx" h)
+    let earlier = h.Entries |> List.find (fun e -> e.Run = 1)
+    Assert.Equal(Some 2, Gallery.shownIndex "a.fsx" 0 { h with Viewing = Some earlier.Id })
+    Assert.Equal(Some 0, Gallery.shownIndex "a.fsx" 0 h)
+    Assert.Equal(None, Gallery.shownIndex "a.fsx" 0 { Gallery.empty with History = false })

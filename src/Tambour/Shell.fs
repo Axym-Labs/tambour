@@ -405,6 +405,8 @@ and Model =
       /// Every figure each run drew, newest first, and whether the list is shown beside the figure.
       Gallery: Gallery.Gallery
       FiguresOpen: bool
+      /// Whether the figure's side is shown, or collapsed to the stripe at the window's right.
+      FigureOpen: bool
       /// Whether the menus are a bar of their own rather than behind ☰.
       MenuBar: bool
       /// Whether an earlier run's picture is fitted to the pane rather than drawn at its own size.
@@ -589,6 +591,10 @@ type Msg =
     /// An entry taken off the list: one by id, or the one shown.
     | DeleteEntry of int option
     | ClearEntries
+    /// The figure list's history: every run's figures, or only the last run of the script in front.
+    | ToggleHistory
+    /// The figure's side shown, or collapsed to its stripe.
+    | ToggleFigure
     /// A figure's picture saved or copied: one by id, or the one shown as it is drawn now.
     | SaveImage of int option
     | SaveImageTo of path: string * png: byte[]
@@ -625,7 +631,7 @@ let private keepPanes (model: Model) =
     | null -> ()
     | dir ->
         try
-            Preferences.write dir { Preferences.read dir with FilesOpen = model.FilesOpen; BottomOpen = model.BottomOpen; ActionsOpen = model.ActionsOpen; FiguresOpen = model.FiguresOpen; MenuBar = model.MenuBar }
+            Preferences.write dir { Preferences.read dir with FilesOpen = model.FilesOpen; BottomOpen = model.BottomOpen; ActionsOpen = model.ActionsOpen; FiguresOpen = model.FiguresOpen; FigureOpen = model.FigureOpen; MenuBar = model.MenuBar }
         with _ ->
             ()
 
@@ -682,6 +688,7 @@ let init (workers: LazyWorkers) (script: string) () : Model * Cmd<Msg> =
       ActionsOpen = panes.ActionsOpen
       Gallery = Gallery.empty
       FiguresOpen = panes.FiguresOpen
+      FigureOpen = panes.FigureOpen
       MenuBar = panes.MenuBar
       FitImage = true
       Finding = None
@@ -806,7 +813,7 @@ let private imageOf (env: Env) (model: Model) (id: int option) : (string * byte[
     let id = id |> Option.orElse model.Gallery.Viewing
 
     match id |> Option.bind (fun id -> Gallery.tryFind id model.Gallery) with
-    | Some e when not (Gallery.isLive model.Gallery e && e.Figure = model.Selected && not (isNull model.Picture)) -> Some(Gallery.fileName e, e.Png)
+    | Some e when not (Gallery.isLive model.Gallery e && e.Script = scriptName model && e.Figure = model.Selected && not (isNull model.Picture)) -> Some(Gallery.fileName e, e.Png)
     | _ when isNull model.Picture -> None
     | _ ->
         let name =
@@ -1438,7 +1445,7 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             let next =
                 { model with
                     Running = false
-                    Gallery = (if e.Ok then Gallery.startRun model.Gallery else model.Gallery)
+                    Gallery = (if e.Ok then Gallery.startRun (scriptName model) model.Gallery else model.Gallery)
                     Figures = e.Figures
                     Selected = e.Selected
                     Picture = (if e.Selected < 0 then null else model.Picture)
@@ -1546,14 +1553,14 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
     | FindClose -> { model with Finding = None }, Cmd.none
     | ShowEntry id ->
         match Gallery.tryFind id model.Gallery with
-        | Some e when Gallery.isLive model.Gallery e -> model, Cmd.ofMsg (Select e.Figure)
+        | Some e when Gallery.isLive model.Gallery e && e.Script = scriptName model -> model, Cmd.ofMsg (Select e.Figure)
         | Some _ -> { model with Gallery = { model.Gallery with Viewing = Some id } }, Cmd.none
         | None -> model, Cmd.none
     | StepEntry step ->
-        let entries = model.Gallery.Entries
+        let entries = Gallery.visible (scriptName model) model.Gallery
 
         let target =
-            match Gallery.shownIndex model.Selected model.Gallery with
+            match Gallery.shownIndex (scriptName model) model.Selected model.Gallery with
             | Some i -> List.tryItem (i + step) entries
             | None -> List.tryHead entries
 
@@ -1562,14 +1569,21 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         let id =
             match id with
             | Some id -> Some id
-            | None -> Gallery.shownIndex model.Selected model.Gallery |> Option.map (fun i -> model.Gallery.Entries.[i].Id)
+            | None ->
+                Gallery.shownIndex (scriptName model) model.Selected model.Gallery
+                |> Option.map (fun i -> (Gallery.visible (scriptName model) model.Gallery).[i].Id)
 
         match id with
         | None -> model, Cmd.none
         | Some id ->
-            let gallery, next = Gallery.remove id model.Selected model.Gallery
+            let gallery, next = Gallery.remove id (scriptName model) model.Selected model.Gallery
             { model with Gallery = gallery }, (next |> Option.map (fun e -> Cmd.ofMsg (ShowEntry e.Id)) |> Option.defaultValue Cmd.none)
     | ClearEntries -> { model with Gallery = Gallery.clear model.Gallery }, Cmd.none
+    | ToggleHistory ->
+        let g = { model.Gallery with History = not model.Gallery.History }
+        // An earlier picture on screen that the list no longer shows gives way to the live figure.
+        let viewing = g.Viewing |> Option.filter (fun id -> Gallery.visible (scriptName model) g |> List.exists (fun e -> e.Id = id))
+        { model with Gallery = { g with Viewing = viewing } }, Cmd.none
     | SaveImage id ->
         match imageOf env model id with
         | None -> { model with Status = "there is no figure to save" }, Cmd.none
@@ -1613,7 +1627,15 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         | None, _ -> { model with Status = "there is no figure to copy" }, Cmd.none
         | _, None -> { model with Status = "there is no clipboard to copy to" }, Cmd.none
     | ToggleFigures ->
-        let next = { model with FiguresOpen = not model.FiguresOpen }
+        // The list asked for while the figure's side is collapsed opens the side with it.
+        let next =
+            if model.FigureOpen then { model with FiguresOpen = not model.FiguresOpen }
+            else { model with FigureOpen = true; FiguresOpen = true }
+
+        keepPanes next
+        next, Cmd.none
+    | ToggleFigure ->
+        let next = { model with FigureOpen = not model.FigureOpen; FullView = model.FullView && not model.FigureOpen }
         keepPanes next
         next, Cmd.none
     | SetFit fit -> { model with FitImage = fit }, Cmd.none
@@ -3247,8 +3269,9 @@ let commands: Command list =
       c "F_igure" "_Save figure image…" "" [] (SaveImage None) (fun m -> m.Gallery.Viewing.IsSome || not (isNull m.Picture))
       c "F_igure" "_Copy figure image" "" [] (CopyImage None) (fun m -> m.Gallery.Viewing.IsSome || not (isNull m.Picture))
       c "F_igure" "Save all _images…" "" [] SaveAllImages (fun m -> not m.Gallery.Entries.IsEmpty)
-      c "F_igure" "_Delete figure" "" [] (DeleteEntry None) (fun m -> (Gallery.shownIndex m.Selected m.Gallery).IsSome)
+      c "F_igure" "_Delete figure" "" [] (DeleteEntry None) (fun m -> (Gallery.shownIndex (scriptName m) m.Selected m.Gallery).IsSome)
       c "F_igure" "Delete _all figures" "" [] ClearEntries (fun m -> not m.Gallery.Entries.IsEmpty)
+      c "F_igure" "Figure _history" "" [] ToggleHistory always
       c "F_igure" "Zoom to _fit" "" [] (SetFit true) (fun m -> m.Gallery.Viewing.IsSome)
       c "F_igure" "Ac_tual size" "" [] (SetFit false) (fun m -> m.Gallery.Viewing.IsSome)
       // What the actions panel does, written into the script: here too, so Find action finds them.
@@ -3275,6 +3298,7 @@ let commands: Command list =
       c "_View" "_Output" "Ctrl+Shift+U" [ "Alt+D4" ] (ToggleBottomTab 1) always
       c "_View" "_Bottom panel" "Ctrl+J" [] ToggleBottom always
       c "_View" "_Actions" "Ctrl+Shift+A" [] ToggleActions always
+      c "_View" "Fi_gure" "" [] ToggleFigure always
       c "_View" "Figure _list" "" [] ToggleFigures always
       c "_View" "_Main menu as a bar" "" [] ToggleMenuBar always
       c "_View" "_Files" "Ctrl+Shift+E" [ "Alt+D1" ] ToggleFiles (fun m -> m.Project.IsSome)
@@ -3361,6 +3385,8 @@ let private alsoCalled =
           "_Close tab", "close editor"
           "F_ull view", "hide all tool windows"
           "Figure _list", "plots"
+          "Fi_gure", "plot pane side collapse hide show"
+          "Figure _history", "plots earlier runs previous"
           "_Delete figure", "close plot"
           "Delete _all figures", "close all plots"
           "Save all _images…", "save all plots"
@@ -4292,10 +4318,12 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
             ]
         ]
 
-    /// The figure list, beside the figure: every figure each run drew, newest first.
+    /// The figure list, beside the figure: the last run's figures of the script in front, or with
+    /// the history on, every figure each run drew, newest first.
     let figureList : IView =
-        let shown = Gallery.shownIndex model.Selected model.Gallery |> Option.defaultValue -1
+        let shown = Gallery.shownIndex (scriptName model) model.Selected model.Gallery |> Option.defaultValue -1
         let any = not model.Gallery.Entries.IsEmpty
+        let listedNow = Gallery.visible (scriptName model) model.Gallery
 
         Border.create [
             Border.dock Dock.Right
@@ -4315,6 +4343,16 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                                     StackPanel.dock Dock.Right
                                     StackPanel.orientation Orientation.Horizontal
                                     StackPanel.children [
+                                        Border.create [
+                                            Border.name "figure history"
+                                            Border.child (
+                                                paneAction
+                                                    "M8,1.75 A6.25,6.25 0 1 1 7.99,1.75 Z M8,4.5 V8 L10.5,9.5"
+                                                    (if model.Gallery.History then "Show the last run's figures only" else "Show every run's figures: the history")
+                                                    model.Gallery.History
+                                                    (fun () -> dispatch ToggleHistory)
+                                            )
+                                        ]
                                         listButton saveGlyph "Save the figure's image…" (shown >= 0 || not (isNull model.Picture)) (SaveImage None)
                                         listButton copyGlyph "Copy the figure's image (Ctrl+C in the list)" (shown >= 0 || not (isNull model.Picture)) (CopyImage None)
                                         listButton deleteGlyph "Delete the figure from the list (Delete)" (shown >= 0) (DeleteEntry None)
@@ -4322,7 +4360,10 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                                     ]
                                 ]
                                 TextBlock.create [
-                                    TextBlock.text (if any then $"Figures  {model.Gallery.Entries.Length}" else "Figures")
+                                    TextBlock.text (
+                                        let title = if model.Gallery.History then "History" else "Figures"
+                                        if listedNow.IsEmpty then title else $"{title}  {listedNow.Length}"
+                                    )
                                     TextBlock.fontSize Tokens.Type.small
                                     TextBlock.foreground (brush look.Dim)
                                     TextBlock.verticalAlignment VerticalAlignment.Center
@@ -4331,8 +4372,11 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                         ]
                         TextBlock.create [
                             DockPanel.dock Dock.Top
-                            TextBlock.isVisible (not any)
-                            TextBlock.text "Each run's figures are listed here, newest first, and kept when the script runs again."
+                            TextBlock.isVisible listedNow.IsEmpty
+                            TextBlock.text (
+                                if any then "This script's last run drew no figure. Earlier runs' figures are in the history (the clock above)."
+                                else "The last run's figures are listed here; earlier runs' are kept in the history (the clock above)."
+                            )
                             TextBlock.textWrapping TextWrapping.Wrap
                             TextBlock.fontSize Tokens.Type.small
                             TextBlock.foreground (brush look.Dim)
@@ -4343,17 +4387,17 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                             ListBox.classes [ "figures" ]
                             ListBox.background Brushes.Transparent
                             ListBox.padding (Thickness(Tokens.Space.s1))
-                            ListBox.dataItems (Gallery.listed look model.Gallery)
+                            ListBox.dataItems (Gallery.listed look (scriptName model) model.Gallery)
                             ListBox.itemTemplate (DataTemplateView<Gallery.Listed>.create entryView)
                             // By the item, which changes with the items, so a change of theme
                             // that draws every entry anew keeps the one chosen.
-                            ListBox.selectedItem (Gallery.listed look model.Gallery |> List.tryItem shown |> Option.toObj)
+                            ListBox.selectedItem (Gallery.listed look (scriptName model) model.Gallery |> List.tryItem shown |> Option.toObj)
                             ListBox.onSelectionChanged (
                                 (fun e ->
                                     match e.Source with
                                     | :? ListBox as l ->
                                         match l.SelectedItem with
-                                        | :? Gallery.Listed as listed when l.SelectedIndex <> (Gallery.shownIndex model.Selected model.Gallery |> Option.defaultValue -1) ->
+                                        | :? Gallery.Listed as listed when l.SelectedIndex <> (Gallery.shownIndex (scriptName model) model.Selected model.Gallery |> Option.defaultValue -1) ->
                                             dispatch (ShowEntry listed.Entry.Id)
                                         | _ -> ()
                                     | _ -> ()),
@@ -4528,6 +4572,7 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
             [ paneTab "Figure" None None true ignore ]
             []
             [ paneAction "M2,4.5 H14 M2,11.5 H14 M5.5,2.75 V6.25 M10.5,9.75 V13.25" (tipOf "Show or hide the figure's actions" "_Actions") model.ActionsOpen (fun () -> dispatch ToggleActions)
+              paneAction "M6.5,4 L10.5,8 L6.5,12" (tipOf "Collapse the figure to its stripe" "Fi_gure") false (fun () -> dispatch ToggleFigure)
               paneAction "M8,1.75 A6.25,6.25 0 1 1 7.99,1.75 Z M8,7.25 V11.25 M8,4.8 V4.81" "Drag to zoom · Shift+drag pans · double-click resets" false ignore
               if model.FullView then
                   paneAction "M6,2.5 V6 H2.5 M10,2.5 V6 H13.5 M13.5,10 H10 V13.5 M2.5,10 H6 V13.5" (tipOf "Leave the full view" "F_ull view") true (fun () -> dispatch ToggleFullView)
@@ -4700,7 +4745,8 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
     let rightStripe =
         stripe
             Dock.Right
-            [ stripeButton listGlyph "Figure _list" "Figure list" model.FiguresOpen true ToggleFigures ]
+            [ stripeButton "M2.5,13.5 H13.5 M2.5,13.5 V2.5 M4.5,11 L7,7.5 L9.5,9 L13,4.5" "Fi_gure" "Figure" model.FigureOpen true ToggleFigure
+              stripeButton listGlyph "Figure _list" "Figure list" (model.FigureOpen && model.FiguresOpen) true ToggleFigures ]
             []
 
     DockPanel.create [
@@ -4718,7 +4764,12 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
             | None -> Border.create [ DockPanel.dock Dock.Left; Border.isVisible false ]
             Grid.create [
                 // The full view gives the right side the whole width.
-                Grid.columnDefinitions (if model.FullView then "0,0,*" else $"{inv split}*,{Tokens.border},{inv (1.0 - split)}*")
+                // Collapsed, the figure's side gives the editor area the whole width.
+                Grid.columnDefinitions (
+                    if model.FullView then "0,0,*"
+                    elif not model.FigureOpen then "*,0,0"
+                    else $"{inv split}*,{Tokens.border},{inv (1.0 - split)}*"
+                )
                 Grid.children [
                     Grid.create [
                         Grid.column 0
@@ -4799,6 +4850,8 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                     ]
                     DockPanel.create [
                       Grid.column 2
+                      // Collapsed, nothing of it is drawn: the figure list has a width of its own.
+                      DockPanel.isVisible (model.FigureOpen || model.FullView)
                       DockPanel.children [
                         figureHeader
                         // The figure, the right side's only content: the tables are in the editor area.

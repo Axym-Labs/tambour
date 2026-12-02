@@ -77,11 +77,16 @@ let ``each run's figures are listed newest first, and an earlier one is shown as
     // The live figure is the one selected in the list.
     Assert.Equal(0, list.SelectedIndex)
 
-    // The first run's pictures are laid out before the actions panel takes its height, so they
-    // differ from the next run's; the second run is the first at the pane's settled size.
     let clear = window.GetVisualDescendants().OfType<Button>().Single(fun b -> string (ToolTip.GetTip b) = "Delete all figures from the list")
     window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
     pumpUntil 30.0 "the second run's pictures" (fun () -> (entries list |> List.filter (fun e -> e.Run = 2)).Length = 2)
+    // The list holds the last run alone; the history every run's, here the same two, as the
+    // first run drew the same pictures (laid out at the list's own size) and gave way to these.
+    Assert.Equal<string list>([ "2:decay"; "2:rise" ], names list)
+    let history = window.GetVisualDescendants().OfType<Border>().Single(fun b -> b.Name = "figure history")
+    (history.GetVisualDescendants().OfType<Button>().First()).RaiseEvent(Avalonia.Interactivity.RoutedEventArgs Button.ClickEvent)
+    pumpUntil 5.0 "the history on" (fun () -> window.Workspaces.[0].Model.Gallery.History)
+    Assert.Equal<string list>([ "2:decay"; "2:rise" ], names list)
     clear.RaiseEvent(Avalonia.Interactivity.RoutedEventArgs Button.ClickEvent)
     pumpUntil 5.0 "the list emptied" (fun () -> (entries list).IsEmpty)
     window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
@@ -187,4 +192,32 @@ let ``the figure list hides from its command, and a run that fails adds nothing`
     pumpUntil 5.0 "the list hidden" (fun () -> not list.IsEffectivelyVisible)
     window.Workspaces.[0].Post toggle.Msg
     pumpUntil 5.0 "the list shown" (fun () -> list.IsEffectivelyVisible)
+    window.Close()
+
+/// The figure's side collapses to its stripe, and the editor area takes the width; the figure
+/// list's button opens the side again with the list.
+[<AvaloniaFact>]
+let ``the figure's side collapses to its stripe and comes back`` () =
+    let window = new Shell.MainWindow(script "2.0")
+    window.Width <- 1280.0
+    window.Height <- 800.0
+    window.Show()
+    let w = window.Workspaces.[0]
+    let pane = window.GetVisualDescendants().OfType<FigurePane>().Single()
+    let editor = window.GetVisualDescendants().OfType<ScriptEditor>().Single()
+    window.CaptureRenderedFrame().Dispose()
+    let split = editor.Bounds.Width
+    Assert.True(pane.IsEffectivelyVisible)
+
+    window.Post Shell.ToggleFigure
+    pumpUntil 5.0 "the side collapsed" (fun () -> window.CaptureRenderedFrame().Dispose(); not pane.IsEffectivelyVisible && editor.Bounds.Width > split + 300.0)
+    Assert.False w.Model.FigureOpen
+    let list = window.GetVisualDescendants().OfType<ListBox>().Single(fun l -> l.Name = "figure list")
+    Assert.False(list.IsEffectivelyVisible, "the figure list is drawn over the editor")
+    save window "figure-collapsed.png"
+
+    // The list's stripe button brings the side back, with the list open.
+    window.Post Shell.ToggleFigures
+    pumpUntil 5.0 "the side back" (fun () -> window.CaptureRenderedFrame().Dispose(); pane.IsEffectivelyVisible && abs (editor.Bounds.Width - split) < 2.0)
+    Assert.True(w.Model.FigureOpen && w.Model.FiguresOpen)
     window.Close()
