@@ -98,6 +98,13 @@ type Timings =
       Layout: float
       Encode: float }
 
+/// A value a run left bound, as the variables tab shows it: its name, its F# type with its units,
+/// and its value written short, on one line.
+type VariableInfo =
+    { Name: string
+      Type: string
+      Value: string }
+
 /// What a run came to.
 type Evaluated =
     { /// False when the script did not compile or threw. The worker then keeps the figures it
@@ -114,7 +121,10 @@ type Evaluated =
       /// The managed heap after the run, in bytes.
       Heap: int64
       /// Whether the run evaluated the project's prelude, which it does only when it changed.
-      Prelude: bool }
+      Prelude: bool
+      /// The values the script binds, in the order it first names them; empty for a run that
+      /// failed, after which the app keeps the last run's.
+      Variables: VariableInfo[] }
 
 /// One control of the figure on screen. `Kind` is `slider`, `select`, `checkbox` or `time`, and
 /// says which of the other fields mean something: a slider's and a time control's range and

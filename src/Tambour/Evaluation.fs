@@ -25,6 +25,8 @@ type Run =
       Ok: bool
       /// Whether the run evaluated the project's prelude.
       Prelude: bool
+      /// The values the script binds, as the variables tab shows them.
+      Variables: VariableInfo[]
       Elapsed: TimeSpan }
 
 /// The path F# spells a unit of the SI by, which a reader does not need: `float<m>` rather than
@@ -230,6 +232,41 @@ type Session(references: string seq) =
         fsi.GetBoundValues()
         |> List.map (fun b -> b.Name, b.Value.ReflectionValue)
 
+    /// The values a script binds, as the variables tab shows them: those whose names its text
+    /// has, so a binding taken out of the script is not shown though the session still holds it,
+    /// in the order the text first names them. Each value is written as F# Interactive writes it,
+    /// cut to one short line; a figure is pointed to rather than written out.
+    let variables (text: string) : VariableInfo[] =
+        let context = FSharp.Compiler.Symbols.FSharpDisplayContext.Empty.WithShortTypeNames true
+
+        let short (s: string) =
+            let one = Regex.Replace(s, @"\s+", " ").Trim()
+            if one.Length > 160 then one.Substring(0, 159) + "…" else one
+
+        let written (value: obj) (t: Type) =
+            try
+                match value with
+                | null -> "null"
+                | :? Figure -> "a figure: in the figure list"
+                // How many, first: the value shows only the first few.
+                | :? Array as a -> short ($"{a.Length} items: " + fsi.FormatValue(value, t))
+                | _ -> short (fsi.FormatValue(value, t))
+            with e ->
+                $"not shown: {e.Message}"
+
+        fsi.GetBoundValues()
+        |> List.choose (fun b ->
+            let at = Regex.Match(text, @"(?<![\w.])" + Regex.Escape b.Name + @"(?![\w'])")
+
+            if at.Success && not (b.Name.StartsWith "__") then
+                let typeName = try b.Value.FSharpType.Format context with _ -> b.Value.ReflectionType.Name
+                Some(at.Index, { Name = b.Name; Type = typeName; Value = written b.Value.ReflectionValue b.Value.ReflectionType })
+            else
+                None)
+        |> List.sortBy fst
+        |> List.map snd
+        |> Array.ofList
+
     /// The prelude last evaluated, and the version of each table its bindings last read.
     let mutable prelude: string = null
     let mutable readVersions: Map<string, int> = Map.empty
@@ -306,6 +343,7 @@ type Session(references: string seq) =
               Exception = exn
               Ok = false
               Prelude = true
+              Variables = [||]
               Elapsed = clock.Elapsed }
         | Ok(text, preludeEvaluated) ->
 
@@ -346,6 +384,7 @@ type Session(references: string seq) =
           Exception = exn
           Ok = ok
           Prelude = preludeEvaluated
+          Variables = (if ok then variables text else [||])
           Elapsed = clock.Elapsed }
 
     /// Evaluates the prelude, then the warm-up, and hands back the warm-up's figure for the
