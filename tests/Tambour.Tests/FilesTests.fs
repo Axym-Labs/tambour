@@ -549,3 +549,47 @@ let ``a workspace makes, renames, deletes and closes its scripts in place`` () =
 
     Assert.Equal("let c = 3\n", File.ReadAllText(file "c.fsx"))
     window.Close()
+
+/// A script's tab dragged onto another's goes to its place; a press without a drag moves nothing.
+[<AvaloniaFact>]
+let ``a script's tab dragged onto another's takes its place`` () =
+    let dir = (Directory.CreateTempSubdirectory "tambour-drag").FullName
+    Project.makeWorkspace dir
+    let file name = Path.Combine(dir, name)
+
+    for n in [ "a"; "b"; "c" ] do
+        File.WriteAllText(file (n + ".fsx"), $"let {n} = 1\n")
+
+    let settings = { Project.defaults "a.fsx" with Open = [| "a.fsx"; "b.fsx"; "c.fsx" |] }
+    Project.write dir settings
+    let window = new Shell.MainWindow(Shell.example, Some dir)
+    window.Width <- 1280.0
+    window.Height <- 800.0
+    window.Show()
+    let w = window.Workspaces.[0]
+    pumpUntil 30.0 "the three tabs" (fun () -> w.Scripts.Length = 3)
+    window.CaptureRenderedFrame().Dispose()
+
+    let centre (path: string) =
+        let tab =
+            window.GetVisualDescendants().OfType<Avalonia.Controls.Control>()
+            |> Seq.find (fun c -> c.Tag = box ("script:" + path))
+
+        let o = Avalonia.VisualExtensions.TranslatePoint(tab, Avalonia.Point(tab.Bounds.Width / 2.0, tab.Bounds.Height / 2.0), window)
+        o.Value
+
+    let drag (from: Avalonia.Point) (onto: Avalonia.Point) =
+        window.MouseDown(from, MouseButton.Left, RawInputModifiers.None)
+        window.MouseMove(onto, RawInputModifiers.LeftMouseButton)
+        window.MouseUp(onto, MouseButton.Left, RawInputModifiers.None)
+        Dispatcher.UIThread.RunJobs()
+
+    drag (centre (file "c.fsx")) (centre (file "a.fsx"))
+    pumpUntil 5.0 "c moved first" (fun () -> w.Scripts = [ file "c.fsx"; file "a.fsx"; file "b.fsx" ])
+    window.CaptureRenderedFrame().Dispose()
+    // A click, not a drag: the order stays.
+    let b = centre (file "b.fsx")
+    drag b (Avalonia.Point(b.X + 2.0, b.Y))
+    Assert.Equal<string list>([ file "c.fsx"; file "a.fsx"; file "b.fsx" ], w.Scripts)
+    Assert.Equal<string[]>([| "c.fsx"; "a.fsx"; "b.fsx" |], (Project.read dir).Value.Open)
+    window.Close()

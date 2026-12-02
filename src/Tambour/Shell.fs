@@ -443,6 +443,8 @@ type Msg =
     | CloseTable of string
     /// Moves an open script's tab by so many places.
     | MoveScript of path: string * by: int
+    /// Moves an open script's tab to where another's is, as a drag lets it go there.
+    | MoveScriptTo of path: string * target: string
     /// Closes a script put aside, its changes saved first or dropped as answered.
     | CloseScriptAs of path: string * Unsaved
     /// A new script of the workspace, by the name asked for.
@@ -2006,6 +2008,12 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         let next = { model with ClosedTables = model.ClosedTables.Add name; Tab = (if shown then 0 else model.Tab); Header = (if shown then None else model.Header) }
         writeProject next
         next, Cmd.none
+    | MoveScriptTo(path, target) ->
+        let order = openScripts model
+
+        match List.tryFindIndex ((=) path) order, List.tryFindIndex ((=) target) order with
+        | Some i, Some j when i <> j -> update env (MoveScript(path, j - i)) model
+        | _ -> model, Cmd.none
     | MoveScript(path, by) ->
         let order = openScripts model
 
@@ -4508,6 +4516,8 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
 
             Panel.create [
                 ToolTip.tip path
+                // What a drag of the tab is found by.
+                Panel.tag ("script:" + path)
                 Panel.contextMenu (
                     ContextMenu.create [
                         ContextMenu.viewItems [
@@ -5094,7 +5104,61 @@ let private subscriptions (host: Control) (titled: string -> unit) (expose: (Msg
         expose dispatch
         { new IDisposable with member _.Dispose() = () }
 
-    [ [ "replies"; string model.Workers.Id ], replies model.Workers
+    // A script's tab dragged along the editor area's tabs and let go on another's: it goes there.
+    // Seen before the tab's own button takes the press, and after it has handled the release.
+    let tabDrag (dispatch: Msg -> unit) : IDisposable =
+        let scriptOf (c: obj) =
+            match c with
+            | :? Visual as v ->
+                Seq.append [ v ] (v.GetVisualAncestors())
+                |> Seq.tryPick (function
+                    | :? Control as c when (match c.Tag with :? string as t -> t.StartsWith "script:" | _ -> false) -> Some c
+                    | _ -> None)
+            | _ -> None
+
+        let mutable from: (string * Point) option = None
+
+        let pressed =
+            EventHandler<PointerPressedEventArgs>(fun _ e ->
+                from <-
+                    if e.GetCurrentPoint(host).Properties.IsLeftButtonPressed then
+                        scriptOf e.Source |> Option.map (fun c -> (string c.Tag).Substring 7, e.GetPosition host)
+                    else
+                        None)
+
+        let released =
+            EventHandler<PointerReleasedEventArgs>(fun _ e ->
+                match from with
+                | Some(path, start) ->
+                    from <- None
+                    let at = e.GetPosition host
+
+                    if abs (at.X - start.X) > 8.0 then
+                        // The tab under the pointer: the release goes to the pressed one.
+                        host.GetVisualDescendants()
+                        |> Seq.tryPick (function
+                            | :? Control as c when c.IsEffectivelyVisible && (match c.Tag with :? string as t -> t.StartsWith "script:" | _ -> false) ->
+                                let o = c.TranslatePoint(Point(0.0, 0.0), host)
+
+                                if o.HasValue && at.X >= o.Value.X && at.X < o.Value.X + c.Bounds.Width && at.Y >= o.Value.Y && at.Y < o.Value.Y + c.Bounds.Height then
+                                    Some((string c.Tag).Substring 7)
+                                else
+                                    None
+                            | _ -> None)
+                        |> Option.filter ((<>) path)
+                        |> Option.iter (fun target -> dispatch (MoveScriptTo(path, target)))
+                | None -> ())
+
+        host.AddHandler(InputElement.PointerPressedEvent, pressed, RoutingStrategies.Tunnel, true) |> ignore
+        host.AddHandler(InputElement.PointerReleasedEvent, released, RoutingStrategies.Tunnel ||| RoutingStrategies.Bubble, true) |> ignore
+
+        { new IDisposable with
+            member _.Dispose() =
+                host.RemoveHandler(InputElement.PointerPressedEvent, pressed)
+                host.RemoveHandler(InputElement.PointerReleasedEvent, released) }
+
+    [ [ "tab drag" ], tabDrag
+      [ "replies"; string model.Workers.Id ], replies model.Workers
       for p in model.Parked.Values do
           [ "replies"; string p.Workers.Id ], replies p.Workers
       [ "preferences" ], (fun dispatch -> Preferences.Live.Changed.Subscribe(fun _ -> dispatch PreferencesChanged))
