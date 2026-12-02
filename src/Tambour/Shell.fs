@@ -537,6 +537,8 @@ type Msg =
     | About
     | Quit
     | NewScript
+    /// A new, empty workspace in a window tab of its own.
+    | NewWorkspace
     /// A script or a project directory, opened in a tab of its own.
     | OpenTab of string
     | ChooseSaveAs
@@ -1639,7 +1641,8 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
     | Problems problems -> { model with Problems = problems }, Cmd.none
     | GoTo(line, column) ->
         let serial = match model.GoTo with Some(s, _, _) -> s + 1 | None -> 0
-        { model with GoTo = Some(serial, line, column); Shown = 0 }, Cmd.none
+        // The script comes to the front of the editor area, from a table or a source.
+        { model with GoTo = Some(serial, line, column); Shown = 0; Tab = 0 }, Cmd.none
     | Define d ->
         // Where the window is now, to come back to.
         let here =
@@ -2229,7 +2232,8 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             |> Seq.find (fun n -> not (File.Exists(Path.Combine(dir, n + ".fsx"))))
 
         model, Cmd.OfTask.either (fun () -> env.Tabs.AskName "New script" suggested) () (Option.map NewScriptNamed >> Option.defaultValue Dismissed) Failed
-    | NewScript ->
+    | NewScript
+    | NewWorkspace ->
         env.Tabs.New()
         model, Cmd.none
     | ChooseSaveAs ->
@@ -3176,6 +3180,7 @@ let commands: Command list =
           InEditor = false }
 
     [ c "_File" "_New script" "Ctrl+N" [] NewScript always
+      c "_File" "New _workspace" "Ctrl+Shift+N" [] NewWorkspace always
       c "_File" "_Open…" "Ctrl+O" [] (ChooseOpen false) always
       c "_File" "Open _folder…" "Ctrl+Shift+O" [] (ChooseOpen true) always
       c "_File" "_Save" "Ctrl+S" [] Save always
@@ -3251,6 +3256,8 @@ let commands: Command list =
 let pycharmKeys: Map<string, string list> =
     Map.ofList
         [ "_New script", [ "Ctrl+Alt+Shift+Insert" ]
+          // Ctrl+Shift+N goes to a file in PyCharm.
+          "New _workspace", []
           "_Open…", []
           "Save a_ll", []
           "_Close tab", [ "Ctrl+F4" ]
@@ -3890,56 +3897,6 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
 
     let tableGlyph = "M2.5,3 H13.5 V13 H2.5 Z M2.5,6.5 H13.5 M6.5,6.5 V13"
 
-    let sourcesHeader =
-        // The workspace's open scripts, each a tab, a dot after one with changes not saved; then
-        // the sources go to definition opened.
-        let scriptTab (path: string) : IView =
-            let front = model.Path = Some path
-            let changed =
-                if front then model.Script <> model.Saved
-                else model.Parked.TryFind path |> Option.exists (fun p -> p.Script <> p.Saved)
-
-            Panel.create [
-                ToolTip.tip path
-                Panel.contextMenu (
-                    ContextMenu.create [
-                        ContextMenu.viewItems [
-                            MenuItem.create [ MenuItem.header "_Close"; MenuItem.isEnabled ((openScripts model).Length > 1); MenuItem.onClick ((fun _ -> dispatch (CloseScript path)), SubPatchOptions.Always) ]
-                        ]
-                    ]
-                )
-                Panel.children [
-                    paneTab
-                        (Path.GetFileName path + (if changed then " •" else ""))
-                        None
-                        None
-                        (front && model.Shown = 0)
-                        (fun () -> dispatch (if front then ShowSource 0 else Activate path))
-                ]
-            ]
-
-        paneHeader
-            [ match openScripts model with
-              | [] -> paneTab (scriptName model) None None (model.Shown = 0) (fun () -> dispatch (ShowSource 0))
-              | scripts ->
-                  for p in scripts do
-                      scriptTab p
-              for i, o in List.indexed model.Sources do
-                  Panel.create [
-                      ToolTip.tip o.Tip
-                      Panel.children [ paneTab o.Name None None (model.Shown = i + 1) (fun () -> dispatch (ShowSource(i + 1))) ]
-                  ] ]
-            []
-            [ if not model.Back.IsEmpty then
-                  paneAction "M9.5,4 L5.5,8 L9.5,12" (tipOf "Go back" "Go _back") false (fun () -> dispatch GoBack)
-              if model.Shown > 0 then
-                  paneAction "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5" "Close this source" false (fun () -> dispatch (CloseSource model.Shown))
-              else
-                  match model.Path with
-                  | Some front when (openScripts model).Length > 1 ->
-                      paneAction "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5" "Close this script" false (fun () -> dispatch (CloseScript front))
-                  | _ -> () ]
-
     let bottomHeader =
         paneHeader
             [ paneTab "Problems" None (Some model.Problems.Length) (model.BottomTab = 0) (fun () -> dispatch (ShowBottom 0))
@@ -4445,15 +4402,68 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
             )
         ]
 
+    let sourcesHeader =
+        // The editor area's tabs: the workspace's open scripts, a dot after one with changes not
+        // saved; its tables; then the sources go to definition opened.
+        let scriptTab (path: string) : IView =
+            let front = model.Path = Some path
+            let changed =
+                if front then model.Script <> model.Saved
+                else model.Parked.TryFind path |> Option.exists (fun p -> p.Script <> p.Saved)
+
+            Panel.create [
+                ToolTip.tip path
+                Panel.contextMenu (
+                    ContextMenu.create [
+                        ContextMenu.viewItems [
+                            MenuItem.create [ MenuItem.header "_Close"; MenuItem.isEnabled ((openScripts model).Length > 1); MenuItem.onClick ((fun _ -> dispatch (CloseScript path)), SubPatchOptions.Always) ]
+                        ]
+                    ]
+                )
+                Panel.children [
+                    paneTab
+                        (Path.GetFileName path + (if changed then " •" else ""))
+                        None
+                        None
+                        (front && model.Shown = 0 && model.Tab = 0)
+                        (fun () ->
+                            dispatch (SelectTab 0)
+                            dispatch (if front then ShowSource 0 else Activate path))
+                ]
+            ]
+
+        paneHeader
+            [ match openScripts model with
+              | [] -> paneTab (scriptName model) None None (model.Shown = 0 && model.Tab = 0) (fun () -> dispatch (SelectTab 0); dispatch (ShowSource 0))
+              | scripts ->
+                  for p in scripts do
+                      scriptTab p
+              for i, source in List.indexed model.Tables do
+                  paneTab source.Table.Name (Some tableGlyph) None (model.Tab = i + 1) (fun () -> dispatch (SelectTab(i + 1)))
+              for i, o in List.indexed model.Sources do
+                  Panel.create [
+                      ToolTip.tip o.Tip
+                      Panel.children [ paneTab o.Name None None (model.Tab = 0 && model.Shown = i + 1) (fun () -> dispatch (SelectTab 0); dispatch (ShowSource(i + 1))) ]
+                  ] ]
+            [ addTable ]
+            [ if not model.Back.IsEmpty then
+                  paneAction "M9.5,4 L5.5,8 L9.5,12" (tipOf "Go back" "Go _back") false (fun () -> dispatch GoBack)
+              if model.Tab > 0 then
+                  ()
+              elif model.Shown > 0 then
+                  paneAction "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5" "Close this source" false (fun () -> dispatch (CloseSource model.Shown))
+              else
+                  match model.Path with
+                  | Some front when (openScripts model).Length > 1 ->
+                      paneAction "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5" "Close this script" false (fun () -> dispatch (CloseScript front))
+                  | _ -> () ]
+
     let figureHeader =
         paneHeader
-            [ paneTab "Figure" None None (model.Tab = 0) (fun () -> dispatch (SelectTab 0))
-              for i, source in List.indexed model.Tables do
-                  paneTab source.Table.Name (Some tableGlyph) None (model.Tab = i + 1) (fun () -> dispatch (SelectTab(i + 1))) ]
-            [ addTable ]
-            [ if model.Tab = 0 then
-                  paneAction "M2,4.5 H14 M2,11.5 H14 M5.5,2.75 V6.25 M10.5,9.75 V13.25" (tipOf "Show or hide the figure's actions" "_Actions") model.ActionsOpen (fun () -> dispatch ToggleActions)
-                  paneAction "M8,1.75 A6.25,6.25 0 1 1 7.99,1.75 Z M8,7.25 V11.25 M8,4.8 V4.81" "Drag to zoom · Shift+drag pans · double-click resets" false ignore
+            [ paneTab "Figure" None None true ignore ]
+            []
+            [ paneAction "M2,4.5 H14 M2,11.5 H14 M5.5,2.75 V6.25 M10.5,9.75 V13.25" (tipOf "Show or hide the figure's actions" "_Actions") model.ActionsOpen (fun () -> dispatch ToggleActions)
+              paneAction "M8,1.75 A6.25,6.25 0 1 1 7.99,1.75 Z M8,7.25 V11.25 M8,4.8 V4.81" "Drag to zoom · Shift+drag pans · double-click resets" false ignore
               if model.FullView then
                   paneAction "M6,2.5 V6 H2.5 M10,2.5 V6 H13.5 M13.5,10 H10 V13.5 M2.5,10 H6 V13.5" (tipOf "Leave the full view" "F_ull view") true (fun () -> dispatch ToggleFullView)
               else
@@ -4625,7 +4635,7 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
     let rightStripe =
         stripe
             Dock.Right
-            [ stripeButton listGlyph "Figure _list" "Figure list" (model.FiguresOpen && model.Tab = 0) true ToggleFigures ]
+            [ stripeButton listGlyph "Figure _list" "Figure list" model.FiguresOpen true ToggleFigures ]
             []
 
     DockPanel.create [
@@ -4652,16 +4662,15 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                             DockPanel.create [
                                 Grid.row 0
                                 DockPanel.children [
-                                    // The tabs above the script, while go to definition has opened a source.
+                                    // The editor area's tabs: scripts, tables, sources.
                                     Border.create [
                                         DockPanel.dock Dock.Top
-                                        Border.isVisible (not model.Sources.IsEmpty)
                                         Border.child sourcesHeader
                                     ]
                                     Grid.create [
                                         Grid.children [
                                             Editor.create [
-                                                Visual.isVisible (model.Shown = 0)
+                                                Visual.isVisible (model.Shown = 0 && model.Tab = 0)
                                                 Editor.text model.Script
                                                 Editor.path (scriptPath model)
                                                 Editor.language env.Language
@@ -4676,7 +4685,7 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                                             // so leaving it out moves nothing before it.
                                             if not model.Sources.IsEmpty then
                                                 Editor.create [
-                                                    Visual.isVisible (model.Shown > 0)
+                                                    Visual.isVisible (model.Shown > 0 && model.Tab = 0)
                                                     Editor.readOnly true
                                                     // Its path before its text: the language service
                                                     // checks it by its path, Marey's in its project.
@@ -4686,6 +4695,12 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                                                     Editor.goTo model.SourceGoTo
                                                     Editor.onDefined (Define >> dispatch)
                                                 ]
+                                            // The table in front, in place of the script. Last, as
+                                            // the source is.
+                                            match List.tryItem (model.Tab - 1) model.Tables with
+                                            | Some source when model.Tab > 0 ->
+                                                Border.create [ Border.name "table area"; Border.child (tableView model dispatch source.Table) ]
+                                            | _ -> ()
                                         ]
                                     ]
                                 ]
@@ -4721,66 +4736,50 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                       Grid.column 2
                       DockPanel.children [
                         figureHeader
-                        TabControl.create [
-                        TabControl.name "sheets"
-                        TabControl.classes [ "bare" ]
-                        TabControl.padding (Thickness 0.0)
-                        TabControl.onSelectedIndexChanged ((fun i -> if i >= 0 && i <> model.Tab then dispatch (SelectTab i)), SubPatchOptions.Always)
-                        TabControl.viewItems [
-                            TabItem.create [
-                                TabItem.header "Figure"
-                                TabItem.content (
-                                    DockPanel.create [
-                                        DockPanel.children [
-                                            earlierBanner
-                                            Border.create [
-                                                Border.dock Dock.Top
-                                                Border.isVisible (model.ActionsOpen && viewing.IsNone)
-                                                Border.borderBrush (brush look.Line)
-                                                Border.borderThickness (Thickness(0.0, 0.0, 0.0, Tokens.border))
-                                                Border.child (actionsView model dispatch)
-                                            ]
-                                            StackPanel.create [
-                                                StackPanel.dock Dock.Bottom
-                                                StackPanel.isVisible viewing.IsNone
-                                                StackPanel.children (model.Controls |> Array.mapi (fun i c -> controlView dispatch i c (model.Playing.Contains i)) |> List.ofArray)
-                                            ]
-                                            figureList
-                                            // The figure as a card, with the same margin on every side.
-                                            Border.create [
-                                                Border.margin (Thickness Tokens.Space.s4)
-                                                Border.borderBrush (brush look.Line)
-                                                Border.borderThickness (Thickness Tokens.border)
-                                                Border.cornerRadius (CornerRadius Tokens.Radius.md)
-                                                Border.clipToBounds true
-                                                Border.child (
-                                                    Grid.create [
-                                                        Grid.children [
-                                                            Pane.create [
-                                                                Visual.isVisible viewing.IsNone
-                                                                Pane.picture model.Picture
-                                                                Pane.readout model.Readout
-                                                                Pane.marks model.Marks
-                                                                Pane.onInput (Input >> dispatch)
-                                                                Pane.onPicked (Pick >> dispatch)
-                                                            ]
-                                                            Border.create [
-                                                                Border.isVisible viewing.IsSome
-                                                                Border.child earlierView
-                                                            ]
-                                                        ]
-                                                    ]
-                                                )
+                        // The figure, the right side's only content: the tables are in the editor area.
+                        DockPanel.create [
+                            DockPanel.children [
+                                earlierBanner
+                                Border.create [
+                                    Border.dock Dock.Top
+                                    Border.isVisible (model.ActionsOpen && viewing.IsNone)
+                                    Border.borderBrush (brush look.Line)
+                                    Border.borderThickness (Thickness(0.0, 0.0, 0.0, Tokens.border))
+                                    Border.child (actionsView model dispatch)
+                                ]
+                                StackPanel.create [
+                                    StackPanel.dock Dock.Bottom
+                                    StackPanel.isVisible viewing.IsNone
+                                    StackPanel.children (model.Controls |> Array.mapi (fun i c -> controlView dispatch i c (model.Playing.Contains i)) |> List.ofArray)
+                                ]
+                                figureList
+                                // The figure as a card, with the same margin on every side.
+                                Border.create [
+                                    Border.margin (Thickness Tokens.Space.s4)
+                                    Border.borderBrush (brush look.Line)
+                                    Border.borderThickness (Thickness Tokens.border)
+                                    Border.cornerRadius (CornerRadius Tokens.Radius.md)
+                                    Border.clipToBounds true
+                                    Border.child (
+                                        Grid.create [
+                                            Grid.children [
+                                                Pane.create [
+                                                    Visual.isVisible viewing.IsNone
+                                                    Pane.picture model.Picture
+                                                    Pane.readout model.Readout
+                                                    Pane.marks model.Marks
+                                                    Pane.onInput (Input >> dispatch)
+                                                    Pane.onPicked (Pick >> dispatch)
+                                                ]
+                                                Border.create [
+                                                    Border.isVisible viewing.IsSome
+                                                    Border.child earlierView
+                                                ]
                                             ]
                                         ]
-                                    ]
-                                )
+                                    )
+                                ]
                             ]
-                            for source in model.Tables do
-                                TabItem.create [ TabItem.header source.Table.Name; TabItem.content (tableView model dispatch source.Table) ]
-                        ]
-                        // After the items: a table's tab chosen as it is added is there to choose.
-                        TabControl.selectedIndex model.Tab
                         ]
                       ]
                     ]
@@ -6112,7 +6111,7 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
         this.KeyDown.Add(fun e ->
             if workspaces.Count = 0 then
                 match commandFor e.Key e.KeyModifiers with
-                | Some c when (match c.Msg with NewScript | ChooseOpen _ | OpenPreferences | Quit | About -> true | _ -> false) ->
+                | Some c when (match c.Msg with NewScript | NewWorkspace | ChooseOpen _ | OpenPreferences | Quit | About -> true | _ -> false) ->
                     startCommand c.Msg
                     e.Handled <- true
                 | _ -> ())

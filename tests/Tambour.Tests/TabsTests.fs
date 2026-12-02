@@ -440,8 +440,9 @@ let ``a tab in the background drops idle workers, and its next run has its table
         pumpUntil 60.0 "the figure" (fun () -> window.Active.HasWorkers && not (isNull (pane ()).Picture))
         let first = window.Active
 
-        // In the background and idle: its workers go.
-        press window Key.N RawInputModifiers.Control
+        // In the background and idle: its workers go. Ctrl+N would make a script in this
+        // workspace; Ctrl+Shift+N opens another.
+        press window Key.N (RawInputModifiers.Control ||| RawInputModifiers.Shift)
         pumpUntil 5.0 "the workers dropped" (fun () -> not first.HasWorkers)
 
         // Shown again: the figure is still there, with no worker behind it.
@@ -865,7 +866,7 @@ let ``deleting a workspace's only script names its tables, settings and prelude`
     closeAll window
 
 /// Gate 16 (b), kept: a table's column layout is written to its workspace and back at the next
-/// start; and the full view gives the right side the whole window until Escape.
+/// start; and the full view gives the figure the whole window until Escape.
 [<AvaloniaFact>]
 let ``a table's columns as laid out come back at the next start, and the full view leaves on Escape`` () =
     let dir = (Directory.CreateTempSubdirectory "tambour-layout").FullName
@@ -882,14 +883,14 @@ let ``a table's columns as laid out come back at the next start, and the full vi
     window.Post(Shell.LaidOut("runs", laid))
     pumpUntil 5.0 "the layout written" (fun () -> File.ReadAllText(Path.Combine(dir, Project.WorkspaceFile)).Contains "Collapsed")
 
-    // The full view: the editor gets no width, and Escape gives it back.
+    // The full view, from the script: the editor area gets no width, the figure all of it, and
+    // Escape gives it back.
+    window.Post(Shell.SelectTab 0)
     let editor = editorOf window
     window.Post Shell.ToggleFullView
     pumpUntil 5.0 "the full view" (fun () -> window.CaptureRenderedFrame().Dispose(); editor.Bounds.Width = 0.0)
     // The editor itself stays: hidden, not made anew.
     Assert.Same(editor, editorOf window)
-    // Escape from the table's grid, where the focus is in the full view.
-    (window.Active.GetVisualDescendants().OfType<TableGrid>() |> Seq.head).Focus() |> ignore
     // Escape cancels a run first; with none running it leaves the full view.
     ran 30.0 "the first run's end" window
     press window Key.Escape RawInputModifiers.None

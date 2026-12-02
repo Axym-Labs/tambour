@@ -133,8 +133,9 @@ let ``an export shows its progress and Cancel ends it`` () =
     window.Close()
 
 /// The tabs on the right: the figure's, then one per table.
-let private sheets (window: #Window) =
-    window.GetVisualDescendants().OfType<TabControl>().Single(fun t -> t.Name = "sheets")
+/// What the editor area shows: 0 the script, then each table by its place.
+let private sheets (window: Shell.MainWindow) =
+    {| SelectedIndex = window.Workspaces.[0].Model.Tab |}
 
 /// A table made, imported or copied is the one shown: the first of a workspace too, whose tab is
 /// not there before it.
@@ -255,11 +256,12 @@ let ``a table's edits run the figure again, rename a column in the prelude, undo
     let outside = Path.Combine(Path.GetTempPath(), $"readings-{Guid.NewGuid():N}.csv")
     File.WriteAllText(outside, "a,b\n1,2\n3,4\n")
     window.Post(Shell.Import outside)
-    pumpUntil 10.0 "the imported table's tab" (fun () -> (sheets window).Items.OfType<TabItem>().Count() = 3)
-    let name = (sheets window).Items.OfType<TabItem>().Last().Header :?> string
+    let tables () = window.Workspaces.[0].Model.Tables
+    pumpUntil 10.0 "the imported table's tab" (fun () -> (tables ()).Length = 2)
+    let name = (List.last (tables ())).Table.Name
     Assert.StartsWith("readings", name)
     window.Post(Shell.RemoveTable name)
-    pumpUntil 10.0 "the table removed" (fun () -> (sheets window).Items.OfType<TabItem>().Count() = 2)
+    pumpUntil 10.0 "the table removed" (fun () -> (tables ()).Length = 1)
     File.Delete outside
     window.Close()
 
@@ -394,6 +396,22 @@ let ``many tables' tabs scroll beside Add rather than under it`` () =
     | dir ->
         use frame = window.CaptureRenderedFrame()
         frame.Save(Path.Combine(dir, "many-tables.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default)
+
+    // A table in front takes the editor's place; the figure keeps its side.
+    window.Post(Shell.SelectTab 3)
+    pumpUntil 10.0 "the table in the editor area" (fun () ->
+        window.CaptureRenderedFrame().Dispose()
+        let grid = window.GetVisualDescendants().OfType<TableGrid>() |> Seq.tryFind (fun g -> g.IsEffectivelyVisible)
+        grid.IsSome && left grid.Value < left add)
+    Assert.True(window.GetVisualDescendants().OfType<FigurePane>().Single().IsEffectivelyVisible)
+    Assert.False(window.GetVisualDescendants().OfType<ScriptEditor>() |> Seq.exists (fun e -> e.IsEffectivelyVisible))
+
+    match Environment.GetEnvironmentVariable "TAMBOUR_CHECK_OUT" with
+    | null
+    | "" -> ()
+    | dir ->
+        use frame = window.CaptureRenderedFrame()
+        frame.Save(Path.Combine(dir, "table-in-editor.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default)
 
     window.Close()
 
