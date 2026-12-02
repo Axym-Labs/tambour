@@ -231,6 +231,8 @@ type Tabs =
       ConfirmDelete: string list -> Task<bool>
       /// Asks a question with two answers, the yes and the no named; true for yes.
       Confirm: string -> string -> string -> Task<bool>
+      /// Asks what to do with the unsaved work named: save it, drop it, or keep it as it is.
+      AskUnsaved: string list -> Task<Unsaved>
       /// A script moved: the tab showing it follows it.
       Renamed: string -> string -> unit
       /// Files deleted: a tab showing one of them closes, as there is nothing left to save.
@@ -247,7 +249,8 @@ type Tabs =
 /// What a workspace runs with: its workers, started when first asked, the language service it
 /// shares with the other workspaces, the control it is drawn in, and the window's tabs.
 type Env =
-    { Workers: LazyWorkers
+    { /// Workers for a script opened beside the others, started when it first runs.
+      NewWorkers: unit -> LazyWorkers
       Language: LanguageService
       Host: Control
       Tabs: Tabs }
@@ -283,8 +286,47 @@ type Place =
       Line: int
       Column: int }
 
-type Model =
+/// A script of the workspace that is not the one in front: what is its own, kept while another is
+/// edited and given back when it is chosen again. Its workers go on answering, and what they say is
+/// applied to it here.
+type Parked =
     { Script: string
+      Path: string option
+      Saved: string
+      History: History.History
+      Workers: LazyWorkers
+      Figures: FigureInfo[]
+      Selected: int
+      Picture: Picture
+      Readout: ReadoutState option
+      Controls: ControlInfo[]
+      Playing: Set<int>
+      Output: string
+      Diagnostics: Diagnostic[]
+      Problems: Diagnostic[]
+      Actions: ActionOutcome[]
+      Columns: string[]
+      Inputs: Map<string, string>
+      Running: bool
+      ActionNote: string
+      ShowFigure: string option
+      Caret: int * int
+      Sources: Opened list
+      Shown: int
+      Back: Place list }
+
+and Model =
+    { Script: string
+      /// The workers that run the script in front.
+      Workers: LazyWorkers
+      /// The workspace's scripts open as tabs, by path, in their order; the one in front among them.
+      Order: string list
+      /// The open scripts not in front, by path. One in `Order` and not here is read from its file
+      /// when it is first chosen.
+      Parked: Map<string, Parked>
+      /// The tables whose tabs are closed: still the workspace's, and its scripts', but not in the
+      /// editor area until shown again.
+      ClosedTables: Set<string>
       Figures: FigureInfo[]
       Selected: int
       Picture: Picture
@@ -363,6 +405,8 @@ type Model =
       /// Every figure each run drew, newest first, and whether the list is shown beside the figure.
       Gallery: Gallery.Gallery
       FiguresOpen: bool
+      /// Whether the figure's side is shown, or collapsed to the stripe at the window's right.
+      FigureOpen: bool
       /// Whether the menus are a bar of their own rather than behind ☰.
       MenuBar: bool
       /// Whether an earlier run's picture is fitted to the pane rather than drawn at its own size.
@@ -391,6 +435,29 @@ type Model =
       SourceGoTo: (int * int * int) option }
 
 type Msg =
+    /// Brings an open script of the workspace to the front, reading it first if it was not open.
+    | Activate of path: string
+    /// Closes an open script of the workspace that is not the one in front.
+    | CloseScript of path: string
+    /// Closes a table's tab; the table stays the workspace's.
+    | CloseTable of string
+    /// Moves an open script's tab by so many places.
+    | MoveScript of path: string * by: int
+    /// Moves an open script's tab to where another's is, as a drag lets it go there.
+    | MoveScriptTo of path: string * target: string
+    /// Closes a script put aside, its changes saved first or dropped as answered.
+    | CloseScriptAs of path: string * Unsaved
+    /// A new script of the workspace, by the name asked for.
+    | NewScriptNamed of string
+    /// A script of the workspace moved to another name on disk.
+    | ScriptMoved of before: string * after: string
+    /// Scripts of the workspace deleted on disk: closed without asking, as there is nothing left
+    /// to save them to.
+    | ScriptsDeleted of string list
+    /// What a script's workers said, by which workers they are.
+    | FromWorkers of workers: Guid * Reply
+    /// A message about a script that may not be the one in front: applied to it where it is.
+    | ForScript of path: string * Msg
     | Edited of History.TextEdit * string
     | Undo
     | Redo
@@ -481,6 +548,8 @@ type Msg =
     | About
     | Quit
     | NewScript
+    /// A new, empty workspace in a window tab of its own.
+    | NewWorkspace
     /// A script or a project directory, opened in a tab of its own.
     | OpenTab of string
     | ChooseSaveAs
@@ -524,6 +593,10 @@ type Msg =
     /// An entry taken off the list: one by id, or the one shown.
     | DeleteEntry of int option
     | ClearEntries
+    /// The figure list's history: every run's figures, or only the last run of the script in front.
+    | ToggleHistory
+    /// The figure's side shown, or collapsed to its stripe.
+    | ToggleFigure
     /// A figure's picture saved or copied: one by id, or the one shown as it is drawn now.
     | SaveImage of int option
     | SaveImageTo of path: string * png: byte[]
@@ -560,14 +633,18 @@ let private keepPanes (model: Model) =
     | null -> ()
     | dir ->
         try
-            Preferences.write dir { Preferences.read dir with FilesOpen = model.FilesOpen; BottomOpen = model.BottomOpen; ActionsOpen = model.ActionsOpen; FiguresOpen = model.FiguresOpen; MenuBar = model.MenuBar }
+            Preferences.write dir { Preferences.read dir with FilesOpen = model.FilesOpen; BottomOpen = model.BottomOpen; ActionsOpen = model.ActionsOpen; FiguresOpen = model.FiguresOpen; FigureOpen = model.FigureOpen; MenuBar = model.MenuBar }
         with _ ->
             ()
 
-let init (script: string) () : Model * Cmd<Msg> =
+let init (workers: LazyWorkers) (script: string) () : Model * Cmd<Msg> =
     let panes = preferences ()
 
     { Script = script
+      Workers = workers
+      Order = []
+      Parked = Map.empty
+      ClosedTables = Set.empty
       Figures = [||]
       Selected = -1
       Picture = null
@@ -613,6 +690,7 @@ let init (script: string) () : Model * Cmd<Msg> =
       ActionsOpen = panes.ActionsOpen
       Gallery = Gallery.empty
       FiguresOpen = panes.FiguresOpen
+      FigureOpen = panes.FigureOpen
       MenuBar = panes.MenuBar
       FitImage = true
       Finding = None
@@ -632,6 +710,99 @@ let init (script: string) () : Model * Cmd<Msg> =
 /// The script's name, as its tab and the window's title show it.
 let scriptName (model: Model) = model.Path |> Option.map Path.GetFileName |> Option.defaultValue "untitled"
 
+/// What is the front script's own, put aside.
+let park (model: Model) : Parked =
+    { Script = model.Script
+      Path = model.Path
+      Saved = model.Saved
+      History = model.History
+      Workers = model.Workers
+      Figures = model.Figures
+      Selected = model.Selected
+      Picture = model.Picture
+      Readout = model.Readout
+      Controls = model.Controls
+      Playing = model.Playing
+      Output = model.Output
+      Diagnostics = model.Diagnostics
+      Problems = model.Problems
+      Actions = model.Actions
+      Columns = model.Columns
+      Inputs = model.Inputs
+      Running = model.Running
+      ActionNote = model.ActionNote
+      ShowFigure = model.ShowFigure
+      Caret = model.Caret
+      Sources = model.Sources
+      Shown = model.Shown
+      Back = model.Back }
+
+/// A script put aside, in front again; the workspace's own state as it is.
+let unpark (p: Parked) (model: Model) : Model =
+    { model with
+        Script = p.Script
+        Path = p.Path
+        Saved = p.Saved
+        History = p.History
+        Workers = p.Workers
+        Figures = p.Figures
+        Selected = p.Selected
+        Picture = p.Picture
+        Readout = p.Readout
+        Controls = p.Controls
+        Playing = p.Playing
+        Output = p.Output
+        Diagnostics = p.Diagnostics
+        Problems = p.Problems
+        GoTo = Some((match model.GoTo with Some(s, _, _) -> s + 1 | None -> 0), fst p.Caret, snd p.Caret)
+        Actions = p.Actions
+        Columns = p.Columns
+        Inputs = p.Inputs
+        Running = p.Running
+        ActionNote = p.ActionNote
+        ShowFigure = p.ShowFigure
+        Caret = p.Caret
+        Sources = p.Sources
+        Shown = p.Shown
+        Back = p.Back
+        SourceGoTo = None
+        Marks = [||]
+        Picking = None
+        Gallery = { model.Gallery with Viewing = None } }
+
+/// A script of the workspace read from its file, as it is when first opened beside the others.
+let fresh (workers: LazyWorkers) (path: string) (text: string) : Parked =
+    { Script = text
+      Path = Some path
+      Saved = text
+      History = History.empty
+      Workers = workers
+      Figures = [||]
+      Selected = -1
+      Picture = null
+      Readout = None
+      Controls = [||]
+      Playing = Set.empty
+      Output = ""
+      Diagnostics = [||]
+      Problems = [||]
+      Actions = [||]
+      Columns = [||]
+      Inputs = Map.empty
+      Running = false
+      ActionNote = ""
+      ShowFigure = None
+      Caret = (1, 1)
+      Sources = []
+      Shown = 0
+      Back = [] }
+
+/// The scripts open in the workspace in tab order, the front one among them.
+let openScripts (model: Model) : string list =
+    match model.Path with
+    | Some p when not (List.contains p model.Order) -> model.Order @ [ p ]
+    | _ -> model.Order
+
 /// The window's scaling, for pictures drawn as sharp as the pane draws.
 let private scalingOf (env: Env) =
     match TopLevel.GetTopLevel env.Host with
@@ -644,7 +815,7 @@ let private imageOf (env: Env) (model: Model) (id: int option) : (string * byte[
     let id = id |> Option.orElse model.Gallery.Viewing
 
     match id |> Option.bind (fun id -> Gallery.tryFind id model.Gallery) with
-    | Some e when not (Gallery.isLive model.Gallery e && e.Figure = model.Selected && not (isNull model.Picture)) -> Some(Gallery.fileName e, e.Png)
+    | Some e when not (Gallery.isLive model.Gallery e && e.Script = scriptName model && e.Figure = model.Selected && not (isNull model.Picture)) -> Some(Gallery.fileName e, e.Png)
     | _ when isNull model.Picture -> None
     | _ ->
         let name =
@@ -664,11 +835,17 @@ let private imageOf (env: Env) (model: Model) (id: int option) : (string * byte[
 
         Some(name, Gallery.render (scalingOf env) model.Picture.Extent model.Picture.Node)
 
-let private send (env: Env) (request: Request) : Cmd<Msg> =
+let private send (model: Model) (request: Request) : Cmd<Msg> =
+    let workers = model.Workers
     let go (r: Request) : Task<unit> =
-        task { do! env.Workers.SendAsync r }
+        task { do! workers.SendAsync r }
 
     Cmd.OfTask.attempt go request Failed
+
+/// The workers a change to the tables goes to: the front script's, and those of the others that
+/// are running now; one not running is given the tables as it starts.
+let private tablesTo (model: Model) =
+    model.Workers :: [ for p in model.Parked.Values do if p.Workers.Live then p.Workers ]
 
 /// The figure on screen, by the name the worker gave it, when it is one the actions can edit.
 let private editable (model: Model) =
@@ -753,6 +930,8 @@ let private writeProject (model: Model) =
             dir
             { settings with
                 Script = Path.GetFileName path
+                Open = openScripts model |> List.filter (fun p -> Path.GetDirectoryName p = dir) |> List.map Path.GetFileName |> Array.ofList
+                Closed = model.ClosedTables |> Set.filter (fun n -> model.Tables |> List.exists (fun t -> t.Table.Name = n)) |> Array.ofSeq
                 Marey = Project.mareyVersion
                 Split = model.Split
                 Bottom = model.Bottom
@@ -871,7 +1050,7 @@ let private scriptPath (model: Model) =
     | None, Some dir -> Path.Combine(dir, "untitled.fsx")
     | None, None -> Path.Combine(model.Draft, "untitled.fsx")
 
-let private toState (env: Env) (model: Model) (state: History.State) (schema: bool) : Model * Cmd<Msg> =
+let private toState (model: Model) (state: History.State) (schema: bool) : Model * Cmd<Msg> =
     let before = tablesOf model
     let next = withTables { model with Script = state.Script } state.Tables
 
@@ -895,8 +1074,9 @@ let private toState (env: Env) (model: Model) (state: History.State) (schema: bo
     Cmd.OfTask.either
         (fun () ->
             task {
-                for s in changed do
-                    do! env.Workers.SendAsync(Tables.request s.Table)
+                for w in tablesTo next do
+                    for s in changed do
+                        do! w.SendAsync(Tables.request s.Table)
             })
         ()
         (fun () -> Run)
@@ -1050,20 +1230,19 @@ let private aboutWindow (look: Palette.Look) =
     close.Click.Add(fun _ -> window.Close())
     window
 
-let private tableEdited (env: Env) (edits: Tambour.Data.TableEdit list) (model: Model) : Model * Cmd<Msg> =
+let private tableEdited (edits: Tambour.Data.TableEdit list) (model: Model) : Model * Cmd<Msg> =
     let tables = edits |> List.fold Tambour.Data.TableEdit.apply (tablesOf model)
     let schema = edits |> List.exists Tambour.Data.TableEdit.changesSchema
 
     toState
-        env
         { model with History = History.recordTables edits model.History; ActionNote = "" }
         { Script = model.Script; Tables = tables }
         schema
 
 /// A table added and shown. Its tab is chosen once the table is there: a tab asked for before it
 /// is drawn leaves the pane on the figure.
-let private addShown (env: Env) (table: Tambour.Data.Table) (model: Model) : Model * Cmd<Msg> =
-    let next, cmd = tableEdited env [ Tambour.Data.AddTable table ] model
+let private addShown (table: Tambour.Data.Table) (model: Model) : Model * Cmd<Msg> =
+    let next, cmd = tableEdited [ Tambour.Data.AddTable table ] model
 
     match next.Tables |> List.tryFindIndex (fun s -> s.Table.Name = table.Name) with
     | Some i -> { next with Tab = i + 1; Header = None }, cmd
@@ -1082,6 +1261,130 @@ let private openSource (model: Model) (file: string) (line: int) (column: int) (
 
 let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
     match msg with
+    | Activate path when model.Path = Some path -> { model with Tab = 0 }, Cmd.none
+    | Activate path ->
+        match model.Path with
+        | None -> model, Cmd.none
+        | Some front ->
+            let target =
+                match model.Parked.TryFind path with
+                | Some p -> Some p
+                | None when File.Exists path -> Some(fresh (env.NewWorkers()) path (File.ReadAllText path))
+                | None -> None
+
+            match target with
+            | None -> { model with Status = $"{Path.GetFileName path} is not there" }, Cmd.none
+            | Some p ->
+                let order = openScripts model
+                let order = if List.contains path order then order else order @ [ path ]
+                let next = unpark p { model with Order = order; Parked = model.Parked.Add(front, park model).Remove path; Tab = 0 }
+                // The open tabs, and which is in front, are kept as a layout is.
+                writeProject next
+                // A script opened now runs, as opening a workspace runs its script.
+                next, (if Array.isEmpty p.Figures && not p.Running && p.Output = "" then Cmd.ofMsg Run else Cmd.none)
+    | CloseScript path when model.Path = Some path ->
+        // The one in front: the one before it, or after, comes to the front, and it then closes.
+        let order = openScripts model
+        let i = List.findIndex ((=) path) order
+
+        match List.tryItem (i - 1) order |> Option.orElse (List.tryItem (i + 1) order) with
+        | Some other -> model, Cmd.batch [ Cmd.ofMsg (Activate other); Cmd.ofMsg (CloseScript path) ]
+        | None -> model, Cmd.none
+    | CloseScript path ->
+        match model.Parked.TryFind path with
+        | Some p when p.Script <> p.Saved ->
+            model, Cmd.OfTask.either (fun () -> env.Tabs.AskUnsaved [ Path.GetFileName path ]) () (fun answer -> CloseScriptAs(path, answer)) Failed
+        | _ -> update env (CloseScriptAs(path, Discard)) model
+    | CloseScriptAs(_, Keep) -> model, Cmd.none
+    | CloseScriptAs(path, answer) ->
+        match model.Parked.TryFind path with
+        | Some p ->
+            try
+                if answer = SaveIt && p.Script <> p.Saved then
+                    File.WriteAllText(path, p.Script)
+                    model.Bundle |> Option.iter (Bundle.sync >> ignore)
+
+                (p.Workers :> IDisposable).Dispose()
+                let next = { model with Parked = model.Parked.Remove path; Order = model.Order |> List.filter ((<>) path) }
+                writeProject next
+                next, Cmd.none
+            with e ->
+                { model with Status = $"not saved: {e.Message}" }, Cmd.none
+        | None -> { model with Order = model.Order |> List.filter ((<>) path) }, Cmd.none
+    | ScriptMoved(before, after) ->
+        let at p = if p = before then after else p
+
+        { model with
+            Order = model.Order |> List.map at
+            Parked =
+                match model.Parked.TryFind before with
+                | Some p -> model.Parked.Remove(before).Add(after, { p with Path = Some after })
+                | None -> model.Parked },
+        Cmd.ofMsg FilesChanged
+    | ScriptsDeleted files ->
+        let gone p = List.contains p files
+
+        for KeyValue(path, p) in model.Parked do
+            if gone path then (p.Workers :> IDisposable).Dispose()
+
+        let model = { model with Parked = model.Parked |> Map.filter (fun p _ -> not (gone p)); Order = model.Order |> List.filter (gone >> not) }
+
+        match model.Path with
+        | Some front when gone front ->
+            // Another comes to the front; the deleted one's text goes with it.
+            match openScripts model |> List.filter ((<>) front) with
+            | other :: _ ->
+                let next, cmd = update env (Activate other) model
+                let dropped = next.Parked.TryFind front
+                dropped |> Option.iter (fun p -> (p.Workers :> IDisposable).Dispose())
+                { next with Parked = next.Parked.Remove front; Order = next.Order |> List.filter ((<>) front) }, Cmd.batch [ cmd; Cmd.ofMsg FilesChanged ]
+            | [] -> model, Cmd.ofMsg FilesChanged
+        | _ -> model, Cmd.ofMsg FilesChanged
+    | NewScriptNamed name ->
+        match model.Project with
+        | Some dir ->
+            let name = (if name.EndsWith ".fsx" then name.Substring(0, name.Length - 4) else name).Trim()
+            let target = Path.Combine(dir, name + ".fsx")
+
+            if name = "" || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name + ".fsx" = Tambour.Data.Prelude.FileName then
+                { model with Status = $"no script made: {name} is not a script's name" }, Cmd.none
+            elif File.Exists target then
+                { model with Status = $"no script made: {Path.GetFileName target} is there already" }, Cmd.none
+            else
+                try
+                    File.WriteAllText(target, "")
+                    model.Bundle |> Option.iter (Bundle.sync >> ignore)
+                    let next, cmd = update env (Activate target) model
+                    { next with Status = $"made {Path.GetFileName target}" }, Cmd.batch [ cmd; Cmd.ofMsg FilesChanged ]
+                with e ->
+                    { model with Status = $"no script made: {e.Message}" }, Cmd.none
+        | None -> model, Cmd.none
+    | FromWorkers(id, reply) when id = model.Workers.Id -> update env (Replied reply) model
+    | FromWorkers(id, reply) ->
+        match model.Parked |> Map.tryFindKey (fun _ p -> p.Workers.Id = id) with
+        | Some path -> update env (ForScript(path, Replied reply)) model
+        | None -> model, Cmd.none
+    | ForScript(path, inner) when model.Path = Some path -> update env inner model
+    | ForScript(path, inner) ->
+        match model.Parked.TryFind path with
+        | Some p ->
+            // Brought to the front for the message alone, and put aside again: what is the
+            // workspace's own (its tables, its figure list) keeps what the message did to it, and
+            // what is on screen stays as it was.
+            let front = park model
+            let after, cmd = update env inner (unpark p { model with Parked = model.Parked.Remove path })
+            let back = unpark front { after with Parked = after.Parked.Add(path, park after) }
+
+            { back with
+                GoTo = model.GoTo
+                SourceGoTo = model.SourceGoTo
+                Marks = model.Marks
+                Picking = model.Picking
+                Status = model.Status
+                Tab = model.Tab
+                Gallery = { after.Gallery with Viewing = model.Gallery.Viewing } },
+            Cmd.map (fun m -> ForScript(path, m)) cmd
+        | None -> model, Cmd.none
     | Edited(edit, text) ->
         { model with
             Script = text
@@ -1097,7 +1400,7 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             | Error why -> { model with ActionNote = $"not undone: {why}" }, Cmd.none
             | Ok() ->
                 let state = History.Entry.undo { Script = model.Script; Tables = tablesOf model } entry
-                let next, cmd = toState env { model with History = history; ActionNote = "undone" } state (History.Entry.changesSchema entry)
+                let next, cmd = toState { model with History = history; ActionNote = "undone" } state (History.Entry.changesSchema entry)
                 next, (if files.IsEmpty then cmd else Cmd.batch [ cmd; Cmd.ofMsg FilesChanged ])
         | None -> model, Cmd.none
     | Redo ->
@@ -1109,17 +1412,17 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             | Error why -> { model with ActionNote = $"not redone: {why}" }, Cmd.none
             | Ok() ->
                 let state = History.Entry.redo { Script = model.Script; Tables = tablesOf model } entry
-                let next, cmd = toState env { model with History = history; ActionNote = "redone" } state (History.Entry.changesSchema entry)
+                let next, cmd = toState { model with History = history; ActionNote = "redone" } state (History.Entry.changesSchema entry)
                 next, (if files.IsEmpty then cmd else Cmd.batch [ cmd; Cmd.ofMsg FilesChanged ])
         | None -> model, Cmd.none
     | Run ->
         { model with Running = true; Status = "running…"; Playing = Set.empty },
-        send env (Request.Evaluate { Text = model.Script; Path = scriptPath model })
+        send model (Request.Evaluate { Text = model.Script; Path = scriptPath model })
     // An export ends as a run does, with the worker doing it; its reply, if one comes, is let go.
     | Cancel when model.Exporting.IsSome ->
-        { model with Exporting = None; Status = "export cancelled" }, Cmd.OfTask.attempt env.Workers.CancelAsync () Failed
+        { model with Exporting = None; Status = "export cancelled" }, Cmd.OfTask.attempt model.Workers.CancelAsync () Failed
     | Cancel when model.Running ->
-        { model with Running = false; Status = "cancelled" }, Cmd.OfTask.attempt env.Workers.CancelAsync () Failed
+        { model with Running = false; Status = "cancelled" }, Cmd.OfTask.attempt model.Workers.CancelAsync () Failed
     // With nothing running, Escape leaves the full view.
     | Cancel when model.FullView -> { model with FullView = false }, Cmd.none
     | Cancel -> model, Cmd.none
@@ -1144,7 +1447,7 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             let next =
                 { model with
                     Running = false
-                    Gallery = (if e.Ok then Gallery.startRun model.Gallery else model.Gallery)
+                    Gallery = (if e.Ok then Gallery.startRun (scriptName model) model.Gallery else model.Gallery)
                     Figures = e.Figures
                     Selected = e.Selected
                     Picture = (if e.Selected < 0 then null else model.Picture)
@@ -1233,13 +1536,13 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
                     let data = Plotting.dataOf source.Table plotted.X plotted.Y (List.truncate 10_000 rows) |> List.collect (fun (x, y) -> [ x; y ]) |> Array.ofList
 
                     { model with Picking = None; Marked = Some(source.Table.Name, Set.ofList rows); ActionNote = note },
-                    (if data.Length > 0 then send env (Request.Place { Values = data; Clamp = false }) else Cmd.none)
+                    (if data.Length > 0 then send model (Request.Place { Values = data; Clamp = false }) else Cmd.none)
             | None -> model, Cmd.none
         | Reply.Placed located ->
             { model with Marks = Array.init (located.Values.Length / 2) (fun i -> Point(located.Values.[2 * i], located.Values.[2 * i + 1])) }, Cmd.none
     | Select index when index <> model.Selected && index >= 0 ->
         let next = { model with Selected = index; Playing = Set.empty; Actions = [||]; Gallery = { model.Gallery with Viewing = None } }
-        next, Cmd.batch [ send env (Request.Select index); loadActions env next ]
+        next, Cmd.batch [ send model (Request.Select index); loadActions env next ]
     | Select index when index >= 0 -> { model with Gallery = { model.Gallery with Viewing = None } }, Cmd.none
     | Select _ -> model, Cmd.none
     | Snapshotted entry -> { model with Gallery = Gallery.add entry model.Gallery }, Cmd.none
@@ -1252,14 +1555,14 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
     | FindClose -> { model with Finding = None }, Cmd.none
     | ShowEntry id ->
         match Gallery.tryFind id model.Gallery with
-        | Some e when Gallery.isLive model.Gallery e -> model, Cmd.ofMsg (Select e.Figure)
+        | Some e when Gallery.isLive model.Gallery e && e.Script = scriptName model -> model, Cmd.ofMsg (Select e.Figure)
         | Some _ -> { model with Gallery = { model.Gallery with Viewing = Some id } }, Cmd.none
         | None -> model, Cmd.none
     | StepEntry step ->
-        let entries = model.Gallery.Entries
+        let entries = Gallery.visible (scriptName model) model.Gallery
 
         let target =
-            match Gallery.shownIndex model.Selected model.Gallery with
+            match Gallery.shownIndex (scriptName model) model.Selected model.Gallery with
             | Some i -> List.tryItem (i + step) entries
             | None -> List.tryHead entries
 
@@ -1268,14 +1571,21 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         let id =
             match id with
             | Some id -> Some id
-            | None -> Gallery.shownIndex model.Selected model.Gallery |> Option.map (fun i -> model.Gallery.Entries.[i].Id)
+            | None ->
+                Gallery.shownIndex (scriptName model) model.Selected model.Gallery
+                |> Option.map (fun i -> (Gallery.visible (scriptName model) model.Gallery).[i].Id)
 
         match id with
         | None -> model, Cmd.none
         | Some id ->
-            let gallery, next = Gallery.remove id model.Selected model.Gallery
+            let gallery, next = Gallery.remove id (scriptName model) model.Selected model.Gallery
             { model with Gallery = gallery }, (next |> Option.map (fun e -> Cmd.ofMsg (ShowEntry e.Id)) |> Option.defaultValue Cmd.none)
     | ClearEntries -> { model with Gallery = Gallery.clear model.Gallery }, Cmd.none
+    | ToggleHistory ->
+        let g = { model.Gallery with History = not model.Gallery.History }
+        // An earlier picture on screen that the list no longer shows gives way to the live figure.
+        let viewing = g.Viewing |> Option.filter (fun id -> Gallery.visible (scriptName model) g |> List.exists (fun e -> e.Id = id))
+        { model with Gallery = { g with Viewing = viewing } }, Cmd.none
     | SaveImage id ->
         match imageOf env model id with
         | None -> { model with Status = "there is no figure to save" }, Cmd.none
@@ -1319,7 +1629,15 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         | None, _ -> { model with Status = "there is no figure to copy" }, Cmd.none
         | _, None -> { model with Status = "there is no clipboard to copy to" }, Cmd.none
     | ToggleFigures ->
-        let next = { model with FiguresOpen = not model.FiguresOpen }
+        // The list asked for while the figure's side is collapsed opens the side with it.
+        let next =
+            if model.FigureOpen then { model with FiguresOpen = not model.FiguresOpen }
+            else { model with FigureOpen = true; FiguresOpen = true }
+
+        keepPanes next
+        next, Cmd.none
+    | ToggleFigure ->
+        let next = { model with FigureOpen = not model.FigureOpen; FullView = model.FullView && not model.FigureOpen }
         keepPanes next
         next, Cmd.none
     | SetFit fit -> { model with FitImage = fit }, Cmd.none
@@ -1327,13 +1645,13 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         let next = { model with MenuBar = not model.MenuBar }
         keepPanes next
         next, Cmd.none
-    | Input input -> model, send env (Request.Live input)
+    | Input input -> model, send model (Request.Live input)
     | SetControl(index, value) ->
         match Array.tryItem index model.Controls with
         | Some c when c.Value <> value ->
             let controls = Array.copy model.Controls
             controls.[index] <- { c with Value = value }
-            { model with Controls = controls }, send env (Request.Live { Kind = "set"; Args = [| float index; value |] })
+            { model with Controls = controls }, send model (Request.Live { Kind = "set"; Args = [| float index; value |] })
         | _ -> model, Cmd.none
     | TogglePlay index ->
         let playing = if model.Playing.Contains index then model.Playing.Remove index else model.Playing.Add index
@@ -1360,7 +1678,8 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
     | Problems problems -> { model with Problems = problems }, Cmd.none
     | GoTo(line, column) ->
         let serial = match model.GoTo with Some(s, _, _) -> s + 1 | None -> 0
-        { model with GoTo = Some(serial, line, column); Shown = 0 }, Cmd.none
+        // The script comes to the front of the editor area, from a table or a source.
+        { model with GoTo = Some(serial, line, column); Shown = 0; Tab = 0 }, Cmd.none
     | Define d ->
         // Where the window is now, to come back to.
         let here =
@@ -1498,6 +1817,20 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
                 Settings = opened.Settings
                 Bundle = bundle
                 Files = (match opened.Project with Some dir -> Project.scripts dir |> Array.map (fun n -> Path.Combine(dir, n)) |> List.ofArray | None -> [])
+                ClosedTables = (match opened.Settings with Some s -> Set.ofArray s.Closed | None -> Set.empty)
+                // The scripts open when it was saved, in their order, those still there; the others
+                // are read when first chosen.
+                Order =
+                    match opened.Project, opened.Settings with
+                    | Some dir, Some settings ->
+                        let order =
+                            settings.Open
+                            |> Array.map (fun n -> Path.Combine(dir, n))
+                            |> Array.filter File.Exists
+                            |> List.ofArray
+
+                        if List.contains opened.Script order then order else order @ [ opened.Script ]
+                    | _ -> []
                 Split = (match opened.Settings with Some s when s.Split > 0.05 && s.Split < 0.95 -> s.Split | _ -> model.Split)
                 Bottom = (match opened.Settings with Some s when s.Bottom > 0.0 -> s.Bottom | _ -> model.Bottom)
                 Layouts =
@@ -1531,7 +1864,7 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
                 (fun () ->
                     task {
                         for t in tables do
-                            do! env.Workers.SendAsync(Tables.request t.Table)
+                            do! model.Workers.SendAsync(Tables.request t.Table)
                     })
                 ()
                 (fun () -> Run)
@@ -1554,6 +1887,19 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
                         model
 
                 File.WriteAllText(path, model.Script)
+
+                // The workspace's other scripts with changes are saved with it.
+                let model =
+                    { model with
+                        Parked =
+                            model.Parked
+                            |> Map.map (fun file p ->
+                                if p.Script <> p.Saved then
+                                    File.WriteAllText(file, p.Script)
+                                    { p with Saved = p.Script }
+                                else
+                                    p) }
+
                 let model = saveTables model
                 writeProject model
 
@@ -1646,11 +1992,39 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             Failed
     | ExportTo(path, format, width, height) when not (isNull model.Picture) ->
         { model with Exporting = Some path; Status = $"exporting {Path.GetFileName path}…" },
-        send env (Request.Export { Format = format; Width = width; Height = height; Skia = skiaOf model })
+        send model (Request.Export { Format = format; Width = width; Height = height; Skia = skiaOf model })
     | ExportTo _ -> { model with Status = "there is no figure to export" }, Cmd.none
     | Dismissed -> model, Cmd.none
-    | SelectTab tab -> { model with Tab = tab; Header = None }, Cmd.none
-    | TableEdited edits -> tableEdited env edits model
+    | SelectTab tab ->
+        // A table shown has its tab again.
+        let closed =
+            match List.tryItem (tab - 1) model.Tables with
+            | Some s when tab > 0 -> model.ClosedTables.Remove s.Table.Name
+            | _ -> model.ClosedTables
+
+        { model with Tab = tab; Header = None; ClosedTables = closed }, Cmd.none
+    | CloseTable name ->
+        let shown = List.tryItem (model.Tab - 1) model.Tables |> Option.exists (fun s -> model.Tab > 0 && s.Table.Name = name)
+        let next = { model with ClosedTables = model.ClosedTables.Add name; Tab = (if shown then 0 else model.Tab); Header = (if shown then None else model.Header) }
+        writeProject next
+        next, Cmd.none
+    | MoveScriptTo(path, target) ->
+        let order = openScripts model
+
+        match List.tryFindIndex ((=) path) order, List.tryFindIndex ((=) target) order with
+        | Some i, Some j when i <> j -> update env (MoveScript(path, j - i)) model
+        | _ -> model, Cmd.none
+    | MoveScript(path, by) ->
+        let order = openScripts model
+
+        match List.tryFindIndex ((=) path) order with
+        | Some i ->
+            let j = Math.Clamp(i + by, 0, order.Length - 1)
+            let next = { model with Order = List.insertAt j path (List.removeAt i order) }
+            writeProject next
+            next, Cmd.none
+        | None -> model, Cmd.none
+    | TableEdited edits -> tableEdited edits model
     | EditHeader(table, column) ->
         let header =
             model.Tables
@@ -1746,7 +2120,7 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
     | NewTable ->
         let blank = Tambour.Data.Values.blank "float" 10
         let t: Tambour.Data.Table = { Name = freshName model "table"; Columns = [ { Name = "x"; Unit = null; Values = blank; Uncertainty = None }; { Name = "y"; Unit = null; Values = blank; Uncertainty = None } ] }
-        addShown env t model
+        addShown t model
     | ChooseImport ->
         let pick () =
             task {
@@ -1763,7 +2137,7 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         | Error why -> { model with ActionNote = $"{Path.GetFileName path} did not import: {why}" }, Cmd.none
         | Ok t ->
             let named = { t with Name = freshName model (Tambour.Data.Prelude.identifier t.Name |> fun n -> n.Trim('`')) }
-            addShown env named model
+            addShown named model
     | RemoveTable name ->
         match model.Tables |> List.tryFind (fun s -> s.Table.Name = name) with
         | Some s -> { model with Tab = 0 }, Cmd.ofMsg (TableEdited [ Tambour.Data.RemoveTable s.Table ])
@@ -1802,7 +2176,6 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             else History.Group [ History.Tables [ edit ]; History.Script [ History.TextEdit.between model.Script script ] ]
 
         toState
-            env
             { model with
                 History = History.recordEntry entry model.History
                 ActionNote = $"renamed {name} to {next}"
@@ -1816,7 +2189,7 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         match model.Tables |> List.tryFind (fun s -> s.Table.Name = name) with
         | Some s ->
             let copy = { s.Table with Name = freshName model (name + "_copy") }
-            addShown env copy model
+            addShown copy model
         | None -> model, Cmd.none
     | RenameShownTable ->
         model, (match List.tryItem (model.Tab - 1) model.Tables with Some s -> Cmd.ofMsg (RenameTable s.Table.Name) | None -> Cmd.none)
@@ -1834,7 +2207,7 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         next, Cmd.none
     | CopyTable(Some t) ->
         let copy = { t with Name = freshName model t.Name }
-        let next, cmd = addShown env copy model
+        let next, cmd = addShown copy model
         { next with ActionNote = $"copied {t.Name} into this workspace" }, cmd
     | TableSelected(table, columns) -> { model with TableSelection = Some(table, columns) }, Cmd.none
     | PlotSelected ->
@@ -1863,7 +2236,7 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             if area.Width = 0.0 && area.Height = 0.0 then [| area.X; area.Y |]
             else [| area.X; area.Y; area.Right; area.Bottom |]
 
-        { model with Picking = Some(plotted, area) }, send env (Request.Pick { Values = points; Clamp = points.Length > 2 })
+        { model with Picking = Some(plotted, area) }, send model (Request.Pick { Values = points; Clamp = points.Length > 2 })
     | ChooseTheme theme ->
         App.Choose theme
         { model with Theme = theme }, Cmd.none
@@ -1917,7 +2290,16 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         | _ -> ()
 
         model, Cmd.none
-    | NewScript ->
+    // In a workspace saved somewhere, a new script is one of its own, beside the others.
+    | NewScript when model.Project.IsSome && model.Path.IsSome ->
+        let dir = model.Project.Value
+        let suggested =
+            Seq.initInfinite (fun i -> if i = 0 then "script" else $"script{i + 1}")
+            |> Seq.find (fun n -> not (File.Exists(Path.Combine(dir, n + ".fsx"))))
+
+        model, Cmd.OfTask.either (fun () -> env.Tabs.AskName "New script" suggested) () (Option.map NewScriptNamed >> Option.defaultValue Dismissed) Failed
+    | NewScript
+    | NewWorkspace ->
         env.Tabs.New()
         model, Cmd.none
     | ChooseSaveAs ->
@@ -1984,7 +2366,8 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             | Error why -> { model with Status = $"not renamed: {why}" }, Cmd.none
     | Renamed target ->
         let settings = model.Settings |> Option.map (fun s -> { s with Script = Path.GetFileName target })
-        { model with Path = Some target; Settings = settings }, Cmd.ofMsg FilesChanged
+        let order = model.Order |> List.map (fun p -> if Some p = model.Path then target else p)
+        { model with Path = Some target; Settings = settings; Order = order }, Cmd.ofMsg FilesChanged
     | DuplicateFile path ->
         let dir = Path.GetDirectoryName path
         let stem = Path.GetFileNameWithoutExtension path
@@ -2073,6 +2456,15 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
                 { model with ActionNote = $"exported to {target}{left}" }, Cmd.none
             with e ->
                 { model with ActionNote = $"not exported: {e.Message}" }, Cmd.none
+    // A script of this workspace opens beside its others, not in a window tab of its own.
+    | OpenTab path when
+        model.Path.IsSome
+        && path.EndsWith(".fsx", StringComparison.OrdinalIgnoreCase)
+        && (match model.Project with
+            | Some dir -> String.Equals(Path.GetDirectoryName(Path.GetFullPath path), dir, StringComparison.Ordinal)
+            | None -> false)
+        ->
+        update env (Activate(Path.GetFullPath path)) model
     | OpenTab path ->
         env.Tabs.Open path
         model, Cmd.none
@@ -2854,6 +3246,7 @@ let commands: Command list =
           InEditor = false }
 
     [ c "_File" "_New script" "Ctrl+N" [] NewScript always
+      c "_File" "New _workspace" "Ctrl+Shift+N" [] NewWorkspace always
       c "_File" "_Open…" "Ctrl+O" [] (ChooseOpen false) always
       c "_File" "Open _folder…" "Ctrl+Shift+O" [] (ChooseOpen true) always
       c "_File" "_Save" "Ctrl+S" [] Save always
@@ -2884,8 +3277,9 @@ let commands: Command list =
       c "F_igure" "_Save figure image…" "" [] (SaveImage None) (fun m -> m.Gallery.Viewing.IsSome || not (isNull m.Picture))
       c "F_igure" "_Copy figure image" "" [] (CopyImage None) (fun m -> m.Gallery.Viewing.IsSome || not (isNull m.Picture))
       c "F_igure" "Save all _images…" "" [] SaveAllImages (fun m -> not m.Gallery.Entries.IsEmpty)
-      c "F_igure" "_Delete figure" "" [] (DeleteEntry None) (fun m -> (Gallery.shownIndex m.Selected m.Gallery).IsSome)
+      c "F_igure" "_Delete figure" "" [] (DeleteEntry None) (fun m -> (Gallery.shownIndex (scriptName m) m.Selected m.Gallery).IsSome)
       c "F_igure" "Delete _all figures" "" [] ClearEntries (fun m -> not m.Gallery.Entries.IsEmpty)
+      c "F_igure" "Figure _history" "" [] ToggleHistory always
       c "F_igure" "Zoom to _fit" "" [] (SetFit true) (fun m -> m.Gallery.Viewing.IsSome)
       c "F_igure" "Ac_tual size" "" [] (SetFit false) (fun m -> m.Gallery.Viewing.IsSome)
       // What the actions panel does, written into the script: here too, so Find action finds them.
@@ -2912,6 +3306,7 @@ let commands: Command list =
       c "_View" "_Output" "Ctrl+Shift+U" [ "Alt+D4" ] (ToggleBottomTab 1) always
       c "_View" "_Bottom panel" "Ctrl+J" [] ToggleBottom always
       c "_View" "_Actions" "Ctrl+Shift+A" [] ToggleActions always
+      c "_View" "Fi_gure" "" [] ToggleFigure always
       c "_View" "Figure _list" "" [] ToggleFigures always
       c "_View" "_Main menu as a bar" "" [] ToggleMenuBar always
       c "_View" "_Files" "Ctrl+Shift+E" [ "Alt+D1" ] ToggleFiles (fun m -> m.Project.IsSome)
@@ -2929,6 +3324,8 @@ let commands: Command list =
 let pycharmKeys: Map<string, string list> =
     Map.ofList
         [ "_New script", [ "Ctrl+Alt+Shift+Insert" ]
+          // Ctrl+Shift+N goes to a file in PyCharm.
+          "New _workspace", []
           "_Open…", []
           "Save a_ll", []
           "_Close tab", [ "Ctrl+F4" ]
@@ -2996,6 +3393,8 @@ let private alsoCalled =
           "_Close tab", "close editor"
           "F_ull view", "hide all tool windows"
           "Figure _list", "plots"
+          "Fi_gure", "plot pane side collapse hide show"
+          "Figure _history", "plots earlier runs previous"
           "_Delete figure", "close plot"
           "Delete _all figures", "close all plots"
           "Save all _images…", "save all plots"
@@ -3084,6 +3483,9 @@ let private icons =
 let unsaved (model: Model) : string list =
     [ if model.Script <> model.Saved then scriptName model
 
+      for p in model.Parked.Values do
+          if p.Script <> p.Saved then p.Path |> Option.map Path.GetFileName |> Option.defaultValue "untitled"
+
       for s in model.Tables do
           match model.SavedTables.TryFind s.Table.Name with
           | Some t when obj.ReferenceEquals(t, s.Table) -> ()
@@ -3095,9 +3497,11 @@ let unsaved (model: Model) : string list =
 
 /// What its tab is called: the bundle's name where it is one, the script's otherwise.
 let workspaceName (model: Model) =
-    match model.Bundle with
-    | Some file -> Path.GetFileNameWithoutExtension file
-    | None -> scriptName model
+    match model.Bundle, model.Project with
+    | Some file, _ -> Path.GetFileNameWithoutExtension file
+    // A folder workspace of several scripts is its folder; of one, its script, as before.
+    | None, Some dir when (openScripts model).Length > 1 -> Path.GetFileName dir
+    | None, _ -> scriptName model
 
 /// What a workspace's directory is called where it is shown: the bundle's file it was unpacked
 /// from, not its cache's name, or the directory's own.
@@ -3112,6 +3516,7 @@ let title (model: Model) =
 
     match model.Bundle with
     | Some file -> $"{scriptName model} in {Path.GetFileName file}{mark} — Tambour"
+    | None when (openScripts model).Length > 1 && model.Project.IsSome -> $"{scriptName model} in {Path.GetFileName model.Project.Value}{mark} — Tambour"
     | None -> $"{scriptName model}{mark} — Tambour"
 
 /// The figure list's thumbnails, decoded once per picture and dropped with it.
@@ -3562,20 +3967,6 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
 
     let tableGlyph = "M2.5,3 H13.5 V13 H2.5 Z M2.5,6.5 H13.5 M6.5,6.5 V13"
 
-    let sourcesHeader =
-        paneHeader
-            [ paneTab (scriptName model) None None (model.Shown = 0) (fun () -> dispatch (ShowSource 0))
-              for i, o in List.indexed model.Sources do
-                  Panel.create [
-                      ToolTip.tip o.Tip
-                      Panel.children [ paneTab o.Name None None (model.Shown = i + 1) (fun () -> dispatch (ShowSource(i + 1))) ]
-                  ] ]
-            []
-            [ if not model.Back.IsEmpty then
-                  paneAction "M9.5,4 L5.5,8 L9.5,12" (tipOf "Go back" "Go _back") false (fun () -> dispatch GoBack)
-              if model.Shown > 0 then
-                  paneAction "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5" "Close this source" false (fun () -> dispatch (CloseSource model.Shown)) ]
-
     let bottomHeader =
         paneHeader
             [ paneTab "Problems" None (Some model.Problems.Length) (model.BottomTab = 0) (fun () -> dispatch (ShowBottom 0))
@@ -3689,8 +4080,16 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
     // the rest muted, a dot at the end of each unsaved; the shown one's tables under it.
     let fileItem (path: string) : IView =
         let shown = model.Path = Some path
-        let unsaved = if shown then not (unsaved model).IsEmpty else model.OpenTabs.TryFind path = Some true
-        let opened = shown || model.OpenTabs.ContainsKey path
+        let parked = model.Parked.TryFind path
+
+        let unsaved =
+            if shown then model.Script <> model.Saved
+            else
+                match parked with
+                | Some p -> p.Script <> p.Saved
+                | None -> model.OpenTabs.TryFind path = Some true
+
+        let opened = shown || List.contains path (openScripts model) || model.OpenTabs.ContainsKey path
 
         let dot: IView option =
             if unsaved then
@@ -3722,14 +4121,24 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
             ]
 
         rowButton
-            false
+            (model.Tab = tab)
             t.Name
             (fun () -> dispatch (SelectTab tab))
             [ menuItemOf "_Show" (SelectTab tab)
               menuItemOf "_Rename…" (RenameTable t.Name)
               menuItemOf "_Duplicate" (DuplicateTable t.Name)
               menuItemOf "Re_move" (RemoveTable t.Name) ]
-            (listRow Tokens.Space.s5 tableGlyph t.Name look.Text false (Some size))
+            (listRow 0.0 tableGlyph t.Name (if model.ClosedTables.Contains t.Name then look.Dim else look.Text) (model.Tab = tab) (Some size))
+
+    /// A group's name in the project's list: Scripts, Tables.
+    let groupLabel (text: string) : IView =
+        TextBlock.create [
+            TextBlock.text text
+            TextBlock.fontSize Tokens.Type.small
+            TextBlock.fontWeight FontWeight.SemiBold
+            TextBlock.foreground (brush look.Dim)
+            TextBlock.margin (Thickness(Tokens.Space.s2, Tokens.Space.s2, 0.0, Tokens.Space.s1))
+        ]
 
     let filesPanel (dir: string) : IView =
         Border.create [
@@ -3773,12 +4182,17 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                                 StackPanel.create [
                                     StackPanel.margin (Thickness Tokens.Space.s2)
                                     StackPanel.children [
+                                        // The workspace's scripts, then its tables, which every
+                                        // script reads.
+                                        groupLabel "Scripts"
                                         for f in model.Files do
                                             fileItem f
 
-                                            if model.Path = Some f then
-                                                for i, t in List.indexed model.Tables do
-                                                    tableItem (i + 1) t.Table
+                                        if not model.Tables.IsEmpty then
+                                            groupLabel "Tables"
+
+                                            for i, t in List.indexed model.Tables do
+                                                tableItem (i + 1) t.Table
                                     ]
                                 ]
                             )
@@ -3912,10 +4326,12 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
             ]
         ]
 
-    /// The figure list, beside the figure: every figure each run drew, newest first.
+    /// The figure list, beside the figure: the last run's figures of the script in front, or with
+    /// the history on, every figure each run drew, newest first.
     let figureList : IView =
-        let shown = Gallery.shownIndex model.Selected model.Gallery |> Option.defaultValue -1
+        let shown = Gallery.shownIndex (scriptName model) model.Selected model.Gallery |> Option.defaultValue -1
         let any = not model.Gallery.Entries.IsEmpty
+        let listedNow = Gallery.visible (scriptName model) model.Gallery
 
         Border.create [
             Border.dock Dock.Right
@@ -3935,6 +4351,16 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                                     StackPanel.dock Dock.Right
                                     StackPanel.orientation Orientation.Horizontal
                                     StackPanel.children [
+                                        Border.create [
+                                            Border.name "figure history"
+                                            Border.child (
+                                                paneAction
+                                                    "M8,1.75 A6.25,6.25 0 1 1 7.99,1.75 Z M8,4.5 V8 L10.5,9.5"
+                                                    (if model.Gallery.History then "Show the last run's figures only" else "Show every run's figures: the history")
+                                                    model.Gallery.History
+                                                    (fun () -> dispatch ToggleHistory)
+                                            )
+                                        ]
                                         listButton saveGlyph "Save the figure's image…" (shown >= 0 || not (isNull model.Picture)) (SaveImage None)
                                         listButton copyGlyph "Copy the figure's image (Ctrl+C in the list)" (shown >= 0 || not (isNull model.Picture)) (CopyImage None)
                                         listButton deleteGlyph "Delete the figure from the list (Delete)" (shown >= 0) (DeleteEntry None)
@@ -3942,7 +4368,10 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                                     ]
                                 ]
                                 TextBlock.create [
-                                    TextBlock.text (if any then $"Figures  {model.Gallery.Entries.Length}" else "Figures")
+                                    TextBlock.text (
+                                        let title = if model.Gallery.History then "History" else "Figures"
+                                        if listedNow.IsEmpty then title else $"{title}  {listedNow.Length}"
+                                    )
                                     TextBlock.fontSize Tokens.Type.small
                                     TextBlock.foreground (brush look.Dim)
                                     TextBlock.verticalAlignment VerticalAlignment.Center
@@ -3951,8 +4380,11 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                         ]
                         TextBlock.create [
                             DockPanel.dock Dock.Top
-                            TextBlock.isVisible (not any)
-                            TextBlock.text "Each run's figures are listed here, newest first, and kept when the script runs again."
+                            TextBlock.isVisible listedNow.IsEmpty
+                            TextBlock.text (
+                                if any then "This script's last run drew no figure. Earlier runs' figures are in the history (the clock above)."
+                                else "The last run's figures are listed here; earlier runs' are kept in the history (the clock above)."
+                            )
                             TextBlock.textWrapping TextWrapping.Wrap
                             TextBlock.fontSize Tokens.Type.small
                             TextBlock.foreground (brush look.Dim)
@@ -3963,17 +4395,17 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                             ListBox.classes [ "figures" ]
                             ListBox.background Brushes.Transparent
                             ListBox.padding (Thickness(Tokens.Space.s1))
-                            ListBox.dataItems (Gallery.listed look model.Gallery)
+                            ListBox.dataItems (Gallery.listed look (scriptName model) model.Gallery)
                             ListBox.itemTemplate (DataTemplateView<Gallery.Listed>.create entryView)
                             // By the item, which changes with the items, so a change of theme
                             // that draws every entry anew keeps the one chosen.
-                            ListBox.selectedItem (Gallery.listed look model.Gallery |> List.tryItem shown |> Option.toObj)
+                            ListBox.selectedItem (Gallery.listed look (scriptName model) model.Gallery |> List.tryItem shown |> Option.toObj)
                             ListBox.onSelectionChanged (
                                 (fun e ->
                                     match e.Source with
                                     | :? ListBox as l ->
                                         match l.SelectedItem with
-                                        | :? Gallery.Listed as listed when l.SelectedIndex <> (Gallery.shownIndex model.Selected model.Gallery |> Option.defaultValue -1) ->
+                                        | :? Gallery.Listed as listed when l.SelectedIndex <> (Gallery.shownIndex (scriptName model) model.Selected model.Gallery |> Option.defaultValue -1) ->
                                             dispatch (ShowEntry listed.Entry.Id)
                                         | _ -> ()
                                     | _ -> ()),
@@ -4073,15 +4505,85 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
             )
         ]
 
+    let sourcesHeader =
+        // The editor area's tabs: the workspace's open scripts, a dot after one with changes not
+        // saved; its tables; then the sources go to definition opened.
+        let scriptTab (path: string) : IView =
+            let front = model.Path = Some path
+            let changed =
+                if front then model.Script <> model.Saved
+                else model.Parked.TryFind path |> Option.exists (fun p -> p.Script <> p.Saved)
+
+            Panel.create [
+                ToolTip.tip path
+                // What a drag of the tab is found by.
+                Panel.tag ("script:" + path)
+                Panel.contextMenu (
+                    ContextMenu.create [
+                        ContextMenu.viewItems [
+                            MenuItem.create [ MenuItem.header "_Close"; MenuItem.isEnabled ((openScripts model).Length > 1); MenuItem.onClick ((fun _ -> dispatch (CloseScript path)), SubPatchOptions.Always) ]
+                            MenuItem.create [ MenuItem.header "Move _left"; MenuItem.isEnabled (List.tryHead (openScripts model) <> Some path); MenuItem.onClick ((fun _ -> dispatch (MoveScript(path, -1))), SubPatchOptions.Always) ]
+                            MenuItem.create [ MenuItem.header "Move _right"; MenuItem.isEnabled (List.tryLast (openScripts model) <> Some path); MenuItem.onClick ((fun _ -> dispatch (MoveScript(path, 1))), SubPatchOptions.Always) ]
+                        ]
+                    ]
+                )
+                Panel.children [
+                    paneTab
+                        (Path.GetFileName path + (if changed then " •" else ""))
+                        None
+                        None
+                        (front && model.Shown = 0 && model.Tab = 0)
+                        (fun () ->
+                            dispatch (SelectTab 0)
+                            dispatch (if front then ShowSource 0 else Activate path))
+                ]
+            ]
+
+        paneHeader
+            [ match openScripts model with
+              | [] -> paneTab (scriptName model) None None (model.Shown = 0 && model.Tab = 0) (fun () -> dispatch (SelectTab 0); dispatch (ShowSource 0))
+              | scripts ->
+                  for p in scripts do
+                      scriptTab p
+              for i, source in List.indexed model.Tables do
+                  if not (model.ClosedTables.Contains source.Table.Name) then
+                      Panel.create [
+                          Panel.contextMenu (
+                              ContextMenu.create [
+                                  ContextMenu.viewItems [
+                                      MenuItem.create [ MenuItem.header "_Close"; MenuItem.onClick ((fun _ -> dispatch (CloseTable source.Table.Name)), SubPatchOptions.Always) ]
+                                  ]
+                              ]
+                          )
+                          Panel.children [ paneTab source.Table.Name (Some tableGlyph) None (model.Tab = i + 1) (fun () -> dispatch (SelectTab(i + 1))) ]
+                      ]
+              for i, o in List.indexed model.Sources do
+                  Panel.create [
+                      ToolTip.tip o.Tip
+                      Panel.children [ paneTab o.Name None None (model.Tab = 0 && model.Shown = i + 1) (fun () -> dispatch (SelectTab 0); dispatch (ShowSource(i + 1))) ]
+                  ] ]
+            [ addTable ]
+            [ if not model.Back.IsEmpty then
+                  paneAction "M9.5,4 L5.5,8 L9.5,12" (tipOf "Go back" "Go _back") false (fun () -> dispatch GoBack)
+              if model.Tab > 0 then
+                  match List.tryItem (model.Tab - 1) model.Tables with
+                  | Some source -> paneAction "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5" "Close this table's tab" false (fun () -> dispatch (CloseTable source.Table.Name))
+                  | None -> ()
+              elif model.Shown > 0 then
+                  paneAction "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5" "Close this source" false (fun () -> dispatch (CloseSource model.Shown))
+              else
+                  match model.Path with
+                  | Some front when (openScripts model).Length > 1 ->
+                      paneAction "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5" "Close this script" false (fun () -> dispatch (CloseScript front))
+                  | _ -> () ]
+
     let figureHeader =
         paneHeader
-            [ paneTab "Figure" None None (model.Tab = 0) (fun () -> dispatch (SelectTab 0))
-              for i, source in List.indexed model.Tables do
-                  paneTab source.Table.Name (Some tableGlyph) None (model.Tab = i + 1) (fun () -> dispatch (SelectTab(i + 1))) ]
-            [ addTable ]
-            [ if model.Tab = 0 then
-                  paneAction "M2,4.5 H14 M2,11.5 H14 M5.5,2.75 V6.25 M10.5,9.75 V13.25" (tipOf "Show or hide the figure's actions" "_Actions") model.ActionsOpen (fun () -> dispatch ToggleActions)
-                  paneAction "M8,1.75 A6.25,6.25 0 1 1 7.99,1.75 Z M8,7.25 V11.25 M8,4.8 V4.81" "Drag to zoom · Shift+drag pans · double-click resets" false ignore
+            [ paneTab "Figure" None None true ignore ]
+            []
+            [ paneAction "M2,4.5 H14 M2,11.5 H14 M5.5,2.75 V6.25 M10.5,9.75 V13.25" (tipOf "Show or hide the figure's actions" "_Actions") model.ActionsOpen (fun () -> dispatch ToggleActions)
+              paneAction "M6.5,4 L10.5,8 L6.5,12" (tipOf "Collapse the figure to its stripe" "Fi_gure") false (fun () -> dispatch ToggleFigure)
+              paneAction "M8,1.75 A6.25,6.25 0 1 1 7.99,1.75 Z M8,7.25 V11.25 M8,4.8 V4.81" "Drag to zoom · Shift+drag pans · double-click resets" false ignore
               if model.FullView then
                   paneAction "M6,2.5 V6 H2.5 M10,2.5 V6 H13.5 M13.5,10 H10 V13.5 M2.5,10 H6 V13.5" (tipOf "Leave the full view" "F_ull view") true (fun () -> dispatch ToggleFullView)
               else
@@ -4253,7 +4755,8 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
     let rightStripe =
         stripe
             Dock.Right
-            [ stripeButton listGlyph "Figure _list" "Figure list" (model.FiguresOpen && model.Tab = 0) true ToggleFigures ]
+            [ stripeButton "M2.5,13.5 H13.5 M2.5,13.5 V2.5 M4.5,11 L7,7.5 L9.5,9 L13,4.5" "Fi_gure" "Figure" model.FigureOpen true ToggleFigure
+              stripeButton listGlyph "Figure _list" "Figure list" (model.FigureOpen && model.FiguresOpen) true ToggleFigures ]
             []
 
     DockPanel.create [
@@ -4271,7 +4774,12 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
             | None -> Border.create [ DockPanel.dock Dock.Left; Border.isVisible false ]
             Grid.create [
                 // The full view gives the right side the whole width.
-                Grid.columnDefinitions (if model.FullView then "0,0,*" else $"{inv split}*,{Tokens.border},{inv (1.0 - split)}*")
+                // Collapsed, the figure's side gives the editor area the whole width.
+                Grid.columnDefinitions (
+                    if model.FullView then "0,0,*"
+                    elif not model.FigureOpen then "*,0,0"
+                    else $"{inv split}*,{Tokens.border},{inv (1.0 - split)}*"
+                )
                 Grid.children [
                     Grid.create [
                         Grid.column 0
@@ -4280,16 +4788,15 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                             DockPanel.create [
                                 Grid.row 0
                                 DockPanel.children [
-                                    // The tabs above the script, while go to definition has opened a source.
+                                    // The editor area's tabs: scripts, tables, sources.
                                     Border.create [
                                         DockPanel.dock Dock.Top
-                                        Border.isVisible (not model.Sources.IsEmpty)
                                         Border.child sourcesHeader
                                     ]
                                     Grid.create [
                                         Grid.children [
                                             Editor.create [
-                                                Visual.isVisible (model.Shown = 0)
+                                                Visual.isVisible (model.Shown = 0 && model.Tab = 0)
                                                 Editor.text model.Script
                                                 Editor.path (scriptPath model)
                                                 Editor.language env.Language
@@ -4304,7 +4811,7 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                                             // so leaving it out moves nothing before it.
                                             if not model.Sources.IsEmpty then
                                                 Editor.create [
-                                                    Visual.isVisible (model.Shown > 0)
+                                                    Visual.isVisible (model.Shown > 0 && model.Tab = 0)
                                                     Editor.readOnly true
                                                     // Its path before its text: the language service
                                                     // checks it by its path, Marey's in its project.
@@ -4314,6 +4821,12 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                                                     Editor.goTo model.SourceGoTo
                                                     Editor.onDefined (Define >> dispatch)
                                                 ]
+                                            // The table in front, in place of the script. Last, as
+                                            // the source is.
+                                            match List.tryItem (model.Tab - 1) model.Tables with
+                                            | Some source when model.Tab > 0 ->
+                                                Border.create [ Border.name "table area"; Border.child (tableView model dispatch source.Table) ]
+                                            | _ -> ()
                                         ]
                                     ]
                                 ]
@@ -4347,68 +4860,54 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                     ]
                     DockPanel.create [
                       Grid.column 2
+                      // Collapsed, nothing of it is drawn: the figure list has a width of its own.
+                      DockPanel.isVisible (model.FigureOpen || model.FullView)
                       DockPanel.children [
                         figureHeader
-                        TabControl.create [
-                        TabControl.name "sheets"
-                        TabControl.classes [ "bare" ]
-                        TabControl.padding (Thickness 0.0)
-                        TabControl.onSelectedIndexChanged ((fun i -> if i >= 0 && i <> model.Tab then dispatch (SelectTab i)), SubPatchOptions.Always)
-                        TabControl.viewItems [
-                            TabItem.create [
-                                TabItem.header "Figure"
-                                TabItem.content (
-                                    DockPanel.create [
-                                        DockPanel.children [
-                                            earlierBanner
-                                            Border.create [
-                                                Border.dock Dock.Top
-                                                Border.isVisible (model.ActionsOpen && viewing.IsNone)
-                                                Border.borderBrush (brush look.Line)
-                                                Border.borderThickness (Thickness(0.0, 0.0, 0.0, Tokens.border))
-                                                Border.child (actionsView model dispatch)
-                                            ]
-                                            StackPanel.create [
-                                                StackPanel.dock Dock.Bottom
-                                                StackPanel.isVisible viewing.IsNone
-                                                StackPanel.children (model.Controls |> Array.mapi (fun i c -> controlView dispatch i c (model.Playing.Contains i)) |> List.ofArray)
-                                            ]
-                                            figureList
-                                            // The figure as a card, with the same margin on every side.
-                                            Border.create [
-                                                Border.margin (Thickness Tokens.Space.s4)
-                                                Border.borderBrush (brush look.Line)
-                                                Border.borderThickness (Thickness Tokens.border)
-                                                Border.cornerRadius (CornerRadius Tokens.Radius.md)
-                                                Border.clipToBounds true
-                                                Border.child (
-                                                    Grid.create [
-                                                        Grid.children [
-                                                            Pane.create [
-                                                                Visual.isVisible viewing.IsNone
-                                                                Pane.picture model.Picture
-                                                                Pane.readout model.Readout
-                                                                Pane.marks model.Marks
-                                                                Pane.onInput (Input >> dispatch)
-                                                                Pane.onPicked (Pick >> dispatch)
-                                                            ]
-                                                            Border.create [
-                                                                Border.isVisible viewing.IsSome
-                                                                Border.child earlierView
-                                                            ]
-                                                        ]
-                                                    ]
-                                                )
+                        // The figure, the right side's only content: the tables are in the editor area.
+                        DockPanel.create [
+                            DockPanel.children [
+                                earlierBanner
+                                Border.create [
+                                    Border.dock Dock.Top
+                                    Border.isVisible (model.ActionsOpen && viewing.IsNone)
+                                    Border.borderBrush (brush look.Line)
+                                    Border.borderThickness (Thickness(0.0, 0.0, 0.0, Tokens.border))
+                                    Border.child (actionsView model dispatch)
+                                ]
+                                StackPanel.create [
+                                    StackPanel.dock Dock.Bottom
+                                    StackPanel.isVisible viewing.IsNone
+                                    StackPanel.children (model.Controls |> Array.mapi (fun i c -> controlView dispatch i c (model.Playing.Contains i)) |> List.ofArray)
+                                ]
+                                figureList
+                                // The figure as a card, with the same margin on every side.
+                                Border.create [
+                                    Border.margin (Thickness Tokens.Space.s4)
+                                    Border.borderBrush (brush look.Line)
+                                    Border.borderThickness (Thickness Tokens.border)
+                                    Border.cornerRadius (CornerRadius Tokens.Radius.md)
+                                    Border.clipToBounds true
+                                    Border.child (
+                                        Grid.create [
+                                            Grid.children [
+                                                Pane.create [
+                                                    Visual.isVisible viewing.IsNone
+                                                    Pane.picture model.Picture
+                                                    Pane.readout model.Readout
+                                                    Pane.marks model.Marks
+                                                    Pane.onInput (Input >> dispatch)
+                                                    Pane.onPicked (Pick >> dispatch)
+                                                ]
+                                                Border.create [
+                                                    Border.isVisible viewing.IsSome
+                                                    Border.child earlierView
+                                                ]
                                             ]
                                         ]
-                                    ]
-                                )
+                                    )
+                                ]
                             ]
-                            for source in model.Tables do
-                                TabItem.create [ TabItem.header source.Table.Name; TabItem.content (tableView model dispatch source.Table) ]
-                        ]
-                        // After the items: a table's tab chosen as it is added is there to choose.
-                        TabControl.selectedIndex model.Tab
                         ]
                       ]
                     ]
@@ -4420,15 +4919,17 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
 
 /// The worker's replies, the keys, the clock of a playing time control, the script's file on
 /// disk, and the window's title.
-let private subscriptions (env: Env) (host: Control) (titled: string -> unit) (expose: (Msg -> unit) -> unit) (model: Model) : Sub<Msg> =
-    let replies (dispatch: Msg -> unit) : IDisposable =
+let private subscriptions (host: Control) (titled: string -> unit) (expose: (Msg -> unit) -> unit) (model: Model) : Sub<Msg> =
+    // Each open script's workers, read for as long as the script is open: what they say goes to
+    // their script, in front or not.
+    let replies (workers: LazyWorkers) (dispatch: Msg -> unit) : IDisposable =
         let cts = new CancellationTokenSource()
 
         task {
             try
                 while true do
-                    let! reply = env.Workers.Replies.ReadAsync(cts.Token).AsTask()
-                    dispatch (Replied reply)
+                    let! reply = workers.Replies.ReadAsync(cts.Token).AsTask()
+                    dispatch (FromWorkers(workers.Id, reply))
             with _ ->
                 ()
         }
@@ -4603,7 +5104,63 @@ let private subscriptions (env: Env) (host: Control) (titled: string -> unit) (e
         expose dispatch
         { new IDisposable with member _.Dispose() = () }
 
-    [ [ "replies" ], replies
+    // A script's tab dragged along the editor area's tabs and let go on another's: it goes there.
+    // Seen before the tab's own button takes the press, and after it has handled the release.
+    let tabDrag (dispatch: Msg -> unit) : IDisposable =
+        let scriptOf (c: obj) =
+            match c with
+            | :? Visual as v ->
+                Seq.append [ v ] (v.GetVisualAncestors())
+                |> Seq.tryPick (function
+                    | :? Control as c when (match c.Tag with :? string as t -> t.StartsWith "script:" | _ -> false) -> Some c
+                    | _ -> None)
+            | _ -> None
+
+        let mutable from: (string * Point) option = None
+
+        let pressed =
+            EventHandler<PointerPressedEventArgs>(fun _ e ->
+                from <-
+                    if e.GetCurrentPoint(host).Properties.IsLeftButtonPressed then
+                        scriptOf e.Source |> Option.map (fun c -> (string c.Tag).Substring 7, e.GetPosition host)
+                    else
+                        None)
+
+        let released =
+            EventHandler<PointerReleasedEventArgs>(fun _ e ->
+                match from with
+                | Some(path, start) ->
+                    from <- None
+                    let at = e.GetPosition host
+
+                    if abs (at.X - start.X) > 8.0 then
+                        // The tab under the pointer: the release goes to the pressed one.
+                        host.GetVisualDescendants()
+                        |> Seq.tryPick (function
+                            | :? Control as c when c.IsEffectivelyVisible && (match c.Tag with :? string as t -> t.StartsWith "script:" | _ -> false) ->
+                                let o = c.TranslatePoint(Point(0.0, 0.0), host)
+
+                                if o.HasValue && at.X >= o.Value.X && at.X < o.Value.X + c.Bounds.Width && at.Y >= o.Value.Y && at.Y < o.Value.Y + c.Bounds.Height then
+                                    Some((string c.Tag).Substring 7)
+                                else
+                                    None
+                            | _ -> None)
+                        |> Option.filter ((<>) path)
+                        |> Option.iter (fun target -> dispatch (MoveScriptTo(path, target)))
+                | None -> ())
+
+        host.AddHandler(InputElement.PointerPressedEvent, pressed, RoutingStrategies.Tunnel, true) |> ignore
+        host.AddHandler(InputElement.PointerReleasedEvent, released, RoutingStrategies.Tunnel ||| RoutingStrategies.Bubble, true) |> ignore
+
+        { new IDisposable with
+            member _.Dispose() =
+                host.RemoveHandler(InputElement.PointerPressedEvent, pressed)
+                host.RemoveHandler(InputElement.PointerReleasedEvent, released) }
+
+    [ [ "tab drag" ], tabDrag
+      [ "replies"; string model.Workers.Id ], replies model.Workers
+      for p in model.Parked.Values do
+          [ "replies"; string p.Workers.Id ], replies p.Workers
       [ "preferences" ], (fun dispatch -> Preferences.Live.Changed.Subscribe(fun _ -> dispatch PreferencesChanged))
       // Made again when what can be taken changes, as the keys read it.
       [ "keys"; commands |> List.map (fun c -> if c.Enabled model then "1" else "0") |> String.concat "" ], keys
@@ -4807,6 +5364,7 @@ type Workspace(script: string, path: string option, language: LanguageService, t
           AskName = fun title current -> owner.AskName title current
           ConfirmDelete = fun files -> owner.ConfirmDelete files
           Confirm = fun question yes no -> owner.Confirm question yes no
+          AskUnsaved = fun names -> owner.AskUnsaved names
           Renamed = fun before after -> owner.Renamed before after
           Deleted = fun files -> owner.Deleted files
           Detach = fun () -> owner.Detach()
@@ -4820,16 +5378,24 @@ type Workspace(script: string, path: string option, language: LanguageService, t
     let updated = Event<Msg>()
     let mutable latest: Model = Unchecked.defaultof<_>
 
-    // Started when first asked; given the workspace's tables each time they start.
-    let workers =
+    // A script's workers: started when first asked; given the workspace's tables each time they
+    // start. Every script open in the workspace has its own.
+    let newWorkers () =
         new LazyWorkers(
             Command.ofThisApp (),
             { References = [||]; Prelude = prelude; Skia = { Dpi = float Marey.Space.screenDpi; FontFiles = [||] } },
             fun () -> [ for s in latest.Tables -> Tables.request s.Table ]
         )
 
+    let first = newWorkers ()
+
+    /// Every open script's workers, the front one's first.
+    let allWorkers () =
+        if obj.ReferenceEquals(latest, null) then [ first ]
+        else latest.Workers :: [ for p in latest.Parked.Values -> p.Workers ]
+
     let env =
-        { Workers = workers
+        { NewWorkers = newWorkers
           Language = language
           Host = this
           Tabs = forwarded }
@@ -4842,8 +5408,17 @@ type Workspace(script: string, path: string option, language: LanguageService, t
         new Timer(
             TimerCallback(fun _ ->
                 ui.Post(fun () ->
-                    if workers.Live && not this.IsEffectivelyVisible && not latest.Running && workers.Idle > Workspace.IdleLimit then
-                        workers.Drop())),
+                    // The front script's while the tab is in the background; another script's
+                    // whenever it is idle, as no one is looking at it.
+                    if not (obj.ReferenceEquals(latest, null)) then
+                        let front = latest.Workers
+
+                        if front.Live && not this.IsEffectivelyVisible && not latest.Running && front.Idle > Workspace.IdleLimit then
+                            front.Drop()
+
+                        for p in latest.Parked.Values do
+                            if p.Workers.Live && not p.Running && p.Workers.Idle > Workspace.IdleLimit then
+                                p.Workers.Drop())),
             null,
             (Workspace.IdleCheck: TimeSpan),
             (Workspace.IdleCheck: TimeSpan)
@@ -4856,7 +5431,7 @@ type Workspace(script: string, path: string option, language: LanguageService, t
 
     do
         let init () =
-            let model, cmd = init script ()
+            let model, cmd = init first script ()
             latest <- model
             model, (match path with Some p -> Cmd.batch [ cmd; Cmd.ofMsg (OpenPath p) ] | None -> cmd)
 
@@ -4868,7 +5443,7 @@ type Workspace(script: string, path: string option, language: LanguageService, t
 
         Program.mkProgram init step (view env)
         |> Program.withHost this
-        |> Program.withSubscription (subscriptions env this titled (fun d -> dispatch <- d))
+        |> Program.withSubscription (subscriptions this titled (fun d -> dispatch <- d))
         |> Program.withTermination (function Ended -> true | _ -> false) ignore
         // Messages from other threads (a task's result, a file watcher) go to the dispatcher the
         // workspace was made on. Avalonia's own sync dispatch reads `Dispatcher.UIThread` on the
@@ -4888,10 +5463,10 @@ type Workspace(script: string, path: string option, language: LanguageService, t
     static member val IdleCheck = TimeSpan.FromSeconds 30.0 with get, set
 
     /// The workers' start, for whoever waits on it: nothing to wait for before they are asked.
-    member _.Started = workers.Started
+    member _.Started = (if obj.ReferenceEquals(latest, null) then first else latest.Workers).Started
 
-    /// Whether the workspace has workers now.
-    member _.HasWorkers = workers.Live
+    /// Whether the workspace has workers now, for any of its scripts.
+    member _.HasWorkers = allWorkers () |> List.exists (fun w -> w.Live)
 
     /// The script's name, marked while anything is unsaved, as the window's title shows it.
     member _.Title = title
@@ -4906,6 +5481,9 @@ type Workspace(script: string, path: string option, language: LanguageService, t
 
     /// The script's name.
     member _.ScriptName = scriptName latest
+
+    /// Its open scripts, in their order, the one in front among them.
+    member _.Scripts = openScripts latest
 
     /// What its tab shows: the bundle's name where it is one, the script's otherwise.
     member _.TabName = workspaceName latest
@@ -4961,7 +5539,8 @@ type Workspace(script: string, path: string option, language: LanguageService, t
         member _.Dispose() =
             dispatch Ended
             idle.Dispose()
-            (workers :> IDisposable).Dispose()
+            for w in allWorkers () do
+                (w :> IDisposable).Dispose()
             // Written back if its settings changed since, and its cache removed.
             latest.Bundle |> Option.iter (fun file -> try Bundle.close file with _ -> ())
 
@@ -5116,7 +5695,7 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
             workspaces
             |> Seq.iteri (fun i w ->
                 let shown = i = active
-                let name = TextBlock(Text = w.ScriptName, VerticalAlignment = VerticalAlignment.Center, Foreground = SolidColorBrush(if shown then look.Text else look.Dim))
+                let name = TextBlock(Text = w.TabName, VerticalAlignment = VerticalAlignment.Center, Foreground = SolidColorBrush(if shown then look.Text else look.Dim))
                 let close = quiet (mark "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5" look.Dim) (tipOf "Close tab" "_Close tab")
                 close.Click.Add(fun _ -> closeTab w |> ignore)
                 let row = StackPanel(Orientation = Orientation.Horizontal, Spacing = Tokens.Space.s2)
@@ -5249,18 +5828,25 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
           AskName = fun title current -> askName title current
           ConfirmDelete = fun files -> confirmDelete files
           Confirm = fun question yes no -> confirm question yes no
+          AskUnsaved = fun names -> ask names
           // A script moved or deleted is followed in every window of the group.
           Renamed =
             fun before after ->
                 for win in group.Windows do
                     for (w: Workspace) in (win :?> MainWindow).Workspaces do
                         if w.Path = Some before then w.Post(Renamed after)
+                        elif List.contains before w.Scripts then w.Post(ScriptMoved(before, after))
           Deleted =
             fun files ->
                 for win in List.ofSeq group.Windows do
                     for (w: Workspace) in (win :?> MainWindow).Workspaces do
+                        let scripts = w.Scripts
+                        let left = scripts |> List.filter (fun p -> not (List.contains p files))
+
                         match w.Path with
-                        | Some p when List.contains p files -> (win :?> MainWindow).Forget w
+                        // Its only script, or all of them: the workspace goes.
+                        | Some p when List.contains p files && left.IsEmpty -> (win :?> MainWindow).Forget w
+                        | _ when left.Length < scripts.Length -> w.Post(ScriptsDeleted files)
                         | _ -> ()
           Detach = fun () -> if workspaces.Count > 1 then detach (self ()) None |> ignore
           Preferences = fun () -> openPreferences ()
@@ -5269,7 +5855,7 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
                 [ for win in List.ofSeq group.Windows do
                       for (w: Workspace) in (win :?> MainWindow).Workspaces do
                           if not (obj.ReferenceEquals(w, self ())) then
-                              for t in w.Tables -> w.ScriptName, t ]
+                              for t in w.Tables -> w.TabName, t ]
           PickTable = fun choices -> pickTable choices }
 
     /// The Preferences dialog, over this window, with the commands' shortcuts to show and change.
@@ -5707,7 +6293,7 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
         this.KeyDown.Add(fun e ->
             if workspaces.Count = 0 then
                 match commandFor e.Key e.KeyModifiers with
-                | Some c when (match c.Msg with NewScript | ChooseOpen _ | OpenPreferences | Quit | About -> true | _ -> false) ->
+                | Some c when (match c.Msg with NewScript | NewWorkspace | ChooseOpen _ | OpenPreferences | Quit | About -> true | _ -> false) ->
                     startCommand c.Msg
                     e.Handled <- true
                 | _ -> ())

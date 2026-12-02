@@ -37,8 +37,14 @@ type Listed =
 type Gallery =
     { /// Newest first: the last run's figures at the top, in the order they were bound.
       Entries: Entry list
-      /// The last run that went well, whose figures are the worker's; 0 before any.
+      /// The newest run that went well, of any script, which numbers the runs; 0 before any.
       Run: int
+      /// Each script's last run that went well, by the script's name: its figures are the
+      /// script's own now, the worker's for the script in front.
+      Latest: Map<string, int>
+      /// Whether the list shows every run's figures; otherwise only the last run of the script in
+      /// front, so the list does not fill as a script is run again and again.
+      History: bool
       /// The id the next entry takes.
       Next: int
       /// An earlier run's figure on screen, by id; none while the figure on screen is live.
@@ -53,21 +59,30 @@ let DefaultKeep = 100
 let empty =
     { Entries = []
       Run = 0
+      Latest = Map.empty
+      History = false
       Next = 1
       Viewing = None
       Keep = DefaultKeep }
 
-/// Whether an entry is one of the worker's figures, which the pane drives, rather than a picture.
-let isLive (g: Gallery) (e: Entry) = e.Run = g.Run
+/// Whether an entry is of its script's last good run: the script's own figures now, rather than
+/// a picture of an earlier run.
+let isLive (g: Gallery) (e: Entry) = g.Latest.TryFind e.Script = Some e.Run
+
+/// The entries the list shows with `script` in front: its last run's, or with the history on,
+/// every one.
+let visible (script: string) (g: Gallery) =
+    if g.History then g.Entries
+    else g.Entries |> List.filter (fun e -> e.Script = script && isLive g e)
 
 /// The entries as the list shows them, in a look.
-let listed (look: Palette.Look) (g: Gallery) =
-    g.Entries |> List.map (fun e -> { Entry = e; Live = e.Run = g.Run; Look = look })
+let listed (look: Palette.Look) (script: string) (g: Gallery) =
+    visible script g |> List.map (fun e -> { Entry = e; Live = isLive g e && e.Script = script; Look = look })
 
-/// A run went well: its figures are the live ones from now on, the last run's become pictures,
-/// and the figure on screen is the new run's.
-let startRun (g: Gallery) =
-    { g with Run = g.Run + 1; Viewing = None }
+/// A run of `script` went well: its figures are the script's live ones from now on, its last
+/// run's become pictures, and the figure on screen is the new run's.
+let startRun (script: string) (g: Gallery) =
+    { g with Run = g.Run + 1; Latest = g.Latest.Add(script, g.Run + 1); Viewing = None }
 
 /// The entry an id names.
 let tryFind (id: int) (g: Gallery) = g.Entries |> List.tryFind (fun e -> e.Id = id)
@@ -76,14 +91,14 @@ let tryFind (id: int) (g: Gallery) = g.Entries |> List.tryFind (fun e -> e.Id = 
 /// earlier run arriving late is let go. Where the newest earlier entry of the same name drew
 /// the very same pixels, that one goes, so a script saved again unchanged does not fill the list.
 let add (shot: Entry) (g: Gallery) =
-    if shot.Run <> g.Run then
+    if g.Latest.TryFind shot.Script <> Some shot.Run then
         g
     else
         let entry = { shot with Id = g.Next }
 
         let older =
             g.Entries
-            |> List.tryFind (fun e -> e.Run < entry.Run && e.Name = entry.Name)
+            |> List.tryFind (fun e -> e.Run < entry.Run && e.Name = entry.Name && e.Script = entry.Script)
             |> Option.filter (fun e -> e.Png = entry.Png)
 
         let entries =
@@ -105,25 +120,29 @@ let add (shot: Entry) (g: Gallery) =
             Next = g.Next + 1
             Viewing = viewing }
 
-/// The place in the list of the figure on screen: the earlier one viewed, or the live one the
-/// worker shows (`selected`, its place in the run).
-let shownIndex (selected: int) (g: Gallery) =
+/// The place in the list as shown, with `script` in front, of the figure on screen: the earlier one
+/// viewed, or the live one the worker shows (`selected`, its place in the run).
+let shownIndex (script: string) (selected: int) (g: Gallery) =
+    let shown = visible script g
+
     match g.Viewing with
-    | Some id -> g.Entries |> List.tryFindIndex (fun e -> e.Id = id)
-    | None -> g.Entries |> List.tryFindIndex (fun e -> e.Run = g.Run && e.Figure = selected)
+    | Some id -> shown |> List.tryFindIndex (fun e -> e.Id = id)
+    | None -> shown |> List.tryFindIndex (fun e -> e.Script = script && isLive g e && e.Figure = selected)
 
 /// An entry taken off the list. Where it was on screen, the one that took its place in the list
-/// is shown instead, or the one before it at the end; the answer says which, if any.
-let remove (id: int) (selected: int) (g: Gallery) : Gallery * Entry option =
-    match g.Entries |> List.tryFindIndex (fun e -> e.Id = id) with
-    | None -> g, None
+/// as shown is shown instead, or the one before it at the end; the answer says which, if any.
+let remove (id: int) (script: string) (selected: int) (g: Gallery) : Gallery * Entry option =
+    let shownList = visible script g
+
+    match shownList |> List.tryFindIndex (fun e -> e.Id = id) with
+    | None -> { g with Entries = g.Entries |> List.filter (fun e -> e.Id <> id) }, None
     | Some i ->
-        let shown = shownIndex selected g = Some i
-        let entries = g.Entries |> List.removeAt i
-        let next = { g with Entries = entries; Viewing = g.Viewing |> Option.filter ((<>) id) }
+        let shown = shownIndex script selected g = Some i
+        let next = { g with Entries = g.Entries |> List.filter (fun e -> e.Id <> id); Viewing = g.Viewing |> Option.filter ((<>) id) }
+        let left = visible script next
 
         if shown then
-            next, List.tryItem (min i (entries.Length - 1)) entries
+            next, List.tryItem (min i (left.Length - 1)) left
         else
             next, None
 

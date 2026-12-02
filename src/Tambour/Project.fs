@@ -74,7 +74,12 @@ type Settings =
       Columns: TableColumns[]
       /// The uncertainties declared for the columns of the tables kept as CSV; none in a file from
       /// before.
-      Uncertainty: ColumnUncertainty[] }
+      Uncertainty: ColumnUncertainty[]
+      /// The scripts open as tabs, by name, in their order; `Script` is the one in front. None in a
+      /// file from before, which had one script open.
+      Open: string[]
+      /// The tables whose tabs are closed, by name; none in a file from before.
+      Closed: string[] }
 
 /// The Marey this app runs scripts on.
 let mareyVersion =
@@ -91,7 +96,9 @@ let defaults (script: string) =
       Split = 0.5
       Bottom = 0.0
       Columns = [||]
-      Uncertainty = [||] }
+      Uncertainty = [||]
+      Open = [||]
+      Closed = [||] }
 
 let private json = JsonSerializerOptions(WriteIndented = true)
 
@@ -108,7 +115,9 @@ let read (directory: string) : Settings option =
                     { s with
                         Skia = (if isNull (box s.Skia) then (defaults s.Script).Skia else s.Skia)
                         Columns = (if isNull s.Columns then [||] else s.Columns)
-                        Uncertainty = (if isNull s.Uncertainty then [||] else s.Uncertainty) }
+                        Uncertainty = (if isNull s.Uncertainty then [||] else s.Uncertainty)
+                        Open = (if isNull s.Open then [||] else s.Open)
+                        Closed = (if isNull s.Closed then [||] else s.Closed) }
         with _ ->
             None
     else

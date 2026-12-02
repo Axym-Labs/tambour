@@ -133,8 +133,9 @@ let ``an export shows its progress and Cancel ends it`` () =
     window.Close()
 
 /// The tabs on the right: the figure's, then one per table.
-let private sheets (window: #Window) =
-    window.GetVisualDescendants().OfType<TabControl>().Single(fun t -> t.Name = "sheets")
+/// What the editor area shows: 0 the script, then each table by its place.
+let private sheets (window: Shell.MainWindow) =
+    {| SelectedIndex = window.Workspaces.[0].Model.Tab |}
 
 /// A table made, imported or copied is the one shown: the first of a workspace too, whose tab is
 /// not there before it.
@@ -255,11 +256,12 @@ let ``a table's edits run the figure again, rename a column in the prelude, undo
     let outside = Path.Combine(Path.GetTempPath(), $"readings-{Guid.NewGuid():N}.csv")
     File.WriteAllText(outside, "a,b\n1,2\n3,4\n")
     window.Post(Shell.Import outside)
-    pumpUntil 10.0 "the imported table's tab" (fun () -> (sheets window).Items.OfType<TabItem>().Count() = 3)
-    let name = (sheets window).Items.OfType<TabItem>().Last().Header :?> string
+    let tables () = window.Workspaces.[0].Model.Tables
+    pumpUntil 10.0 "the imported table's tab" (fun () -> (tables ()).Length = 2)
+    let name = (List.last (tables ())).Table.Name
     Assert.StartsWith("readings", name)
     window.Post(Shell.RemoveTable name)
-    pumpUntil 10.0 "the table removed" (fun () -> (sheets window).Items.OfType<TabItem>().Count() = 2)
+    pumpUntil 10.0 "the table removed" (fun () -> (tables ()).Length = 1)
     File.Delete outside
     window.Close()
 
@@ -395,4 +397,199 @@ let ``many tables' tabs scroll beside Add rather than under it`` () =
         use frame = window.CaptureRenderedFrame()
         frame.Save(Path.Combine(dir, "many-tables.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default)
 
+    // A table in front takes the editor's place; the figure keeps its side.
+    window.Post(Shell.SelectTab 3)
+    pumpUntil 10.0 "the table in the editor area" (fun () ->
+        window.CaptureRenderedFrame().Dispose()
+        let grid = window.GetVisualDescendants().OfType<TableGrid>() |> Seq.tryFind (fun g -> g.IsEffectivelyVisible)
+        grid.IsSome && left grid.Value < left add)
+    Assert.True(window.GetVisualDescendants().OfType<FigurePane>().Single().IsEffectivelyVisible)
+    Assert.False(window.GetVisualDescendants().OfType<ScriptEditor>() |> Seq.exists (fun e -> e.IsEffectivelyVisible))
+
+    match Environment.GetEnvironmentVariable "TAMBOUR_CHECK_OUT" with
+    | null
+    | "" -> ()
+    | dir ->
+        use frame = window.CaptureRenderedFrame()
+        frame.Save(Path.Combine(dir, "table-in-editor.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default)
+
+    window.Close()
+
+/// A workspace of several scripts: each opens beside the others in one window tab, keeps its own
+/// text and history, runs in its own workers, and the open scripts and the one in front come back
+/// when the workspace opens again.
+[<AvaloniaFact>]
+let ``a workspace's scripts open as its own tabs, each with its history, and come back in order`` () =
+    let dir = (Directory.CreateTempSubdirectory "tambour-scripts").FullName
+    Project.makeWorkspace dir
+    let file name = Path.Combine(dir, name)
+    File.WriteAllText(file "a.fsx", decay)
+    File.WriteAllText(file "b.fsx", "let b = 2\n")
+    File.WriteAllText(file "c.fsx", "let c = 3\n")
+    Project.write dir (Project.defaults "a.fsx")
+
+    let window = new Shell.MainWindow(Shell.example, Some dir)
+    window.Show()
+    pumpUntil 60.0 "the workers' start" (fun () -> window.Started.IsCompleted)
+    let workspace = window.Workspaces.[0]
+    pumpUntil 30.0 "a.fsx open" (fun () -> workspace.Model.Path = Some(file "a.fsx"))
+
+    // b opens beside a, in the same window tab.
+    window.Post(Shell.OpenTab(file "b.fsx"))
+    pumpUntil 10.0 "b in front" (fun () -> workspace.Model.Path = Some(file "b.fsx"))
+    Assert.Equal(1, window.Workspaces.Length)
+    Assert.Equal("let b = 2\n", workspace.Model.Script)
+    let aWorkers = workspace.Model.Parked.[file "a.fsx"].Workers
+    Assert.NotEqual(aWorkers.Id, workspace.Model.Workers.Id)
+
+    // Typed into b: b's history has it, a's has not.
+    window.Post(Shell.Edited({ Offset = 0; Removed = ""; Inserted = "// typed\n" }, "// typed\nlet b = 2\n"))
+    Dispatcher.UIThread.RunJobs()
+    Assert.Equal(1, workspace.Model.History.Done.Length)
+    Assert.Contains("b.fsx", Shell.unsaved workspace.Model)
+
+    // a's run, begun when the workspace opened, answers to a, wherever it is.
+    pumpUntil 60.0 "a's run done" (fun () ->
+        match workspace.Model.Parked.TryFind(file "a.fsx") with
+        | Some a -> not a.Running && a.Figures.Length = 1
+        | None -> false)
+    Assert.Empty(workspace.Model.Figures)
+    window.Post(Shell.Activate(file "a.fsx"))
+    Dispatcher.UIThread.RunJobs()
+    Assert.Equal(decay, workspace.Model.Script)
+    Assert.Equal("fig", workspace.Model.Figures.[0].Name)
+    Assert.Empty(workspace.Model.History.Done)
+    // b's change waits, and is still unsaved.
+    Assert.Contains("b.fsx", Shell.unsaved workspace.Model)
+
+    // Undo in a takes nothing of b's.
+    window.Post Shell.Undo
+    Dispatcher.UIThread.RunJobs()
+    Assert.Equal(decay, workspace.Model.Script)
+
+    window.Post(Shell.OpenTab(file "c.fsx"))
+    pumpUntil 10.0 "c in front" (fun () -> workspace.Model.Path = Some(file "c.fsx"))
+    window.Post(Shell.Activate(file "b.fsx"))
+    Dispatcher.UIThread.RunJobs()
+    window.Post Shell.Save
+    pumpUntil 10.0 "everything saved" (fun () -> (Shell.unsaved workspace.Model).IsEmpty)
+    Assert.Equal("// typed\nlet b = 2\n", File.ReadAllText(file "b.fsx"))
+    let settings = (Project.read dir).Value
+    Assert.Equal<string[]>([| "a.fsx"; "b.fsx"; "c.fsx" |], settings.Open)
+    Assert.Equal("b.fsx", settings.Script)
+    window.Close()
+
+    // Opened again: the same tabs, b in front, a and c read when chosen.
+    let again = new Shell.MainWindow(Shell.example, Some dir)
+    again.Show()
+    let w = again.Workspaces.[0]
+    pumpUntil 30.0 "b open" (fun () -> w.Model.Path = Some(file "b.fsx"))
+    Assert.Equal<string list>([ file "a.fsx"; file "b.fsx"; file "c.fsx" ], Shell.openScripts w.Model)
+    again.Post(Shell.Activate(file "c.fsx"))
+    Dispatcher.UIThread.RunJobs()
+    Assert.Equal("let c = 3\n", w.Model.Script)
+
+    // Closing one leaves the others.
+    again.Post(Shell.CloseScript(file "a.fsx"))
+    Dispatcher.UIThread.RunJobs()
+    Assert.Equal<string list>([ file "b.fsx"; file "c.fsx" ], Shell.openScripts w.Model)
+    again.Close()
+
+/// Inside a workspace: New script makes one of its own beside the others; a script put aside
+/// follows a rename and closes when deleted, the workspace staying; closing one with changes asks,
+/// and saves it when told to.
+[<AvaloniaFact>]
+let ``a workspace makes, renames, deletes and closes its scripts in place`` () =
+    let dir = (Directory.CreateTempSubdirectory "tambour-scripts").FullName
+    Project.makeWorkspace dir
+    let file name = Path.Combine(dir, name)
+    File.WriteAllText(file "a.fsx", "let a = 1\n")
+    Project.write dir (Project.defaults "a.fsx")
+
+    let window = new Shell.MainWindow(Shell.example, Some dir)
+    window.Show()
+    let w = window.Workspaces.[0]
+    pumpUntil 30.0 "a.fsx open" (fun () -> w.Model.Path = Some(file "a.fsx"))
+
+    window.Post(Shell.NewScriptNamed "b")
+    pumpUntil 10.0 "b made and in front" (fun () -> w.Model.Path = Some(file "b.fsx"))
+    Assert.True(File.Exists(file "b.fsx"))
+    Assert.Equal(1, window.Workspaces.Length)
+    window.Post(Shell.NewScriptNamed "a")
+    Dispatcher.UIThread.RunJobs()
+    Assert.Contains("is there already", w.Model.Status)
+
+    // a, put aside, renamed on disk: it follows, its text and place kept.
+    window.Post(Shell.RenameTo(file "a.fsx", "first"))
+    pumpUntil 10.0 "a renamed" (fun () -> List.contains (file "first.fsx") w.Scripts)
+    Assert.Equal<string list>([ file "first.fsx"; file "b.fsx" ], w.Scripts)
+    window.Post(Shell.Activate(file "first.fsx"))
+    Dispatcher.UIThread.RunJobs()
+    Assert.Equal("let a = 1\n", w.Model.Script)
+
+    // b, put aside, deleted: it closes, and the workspace stays with first.
+    window.Post(Shell.DeleteNow [ file "b.fsx" ])
+    pumpUntil 10.0 "b closed" (fun () -> w.Scripts = [ file "first.fsx" ])
+    Assert.Equal(1, window.Workspaces.Length)
+
+    // A changed script closed: asked, and saved when told to.
+    window.Post(Shell.NewScriptNamed "c")
+    pumpUntil 10.0 "c in front" (fun () -> w.Model.Path = Some(file "c.fsx"))
+    window.Post(Shell.Edited({ Offset = 0; Removed = ""; Inserted = "let c = 3\n" }, "let c = 3\n"))
+    window.Post(Shell.Activate(file "first.fsx"))
+    Dispatcher.UIThread.RunJobs()
+    let before = App.AnswerUnsaved
+
+    try
+        App.AnswerUnsaved <- Some SaveIt
+        window.Post(Shell.CloseScript(file "c.fsx"))
+        pumpUntil 10.0 "c closed" (fun () -> w.Scripts = [ file "first.fsx" ])
+    finally
+        App.AnswerUnsaved <- before
+
+    Assert.Equal("let c = 3\n", File.ReadAllText(file "c.fsx"))
+    window.Close()
+
+/// A script's tab dragged onto another's goes to its place; a press without a drag moves nothing.
+[<AvaloniaFact>]
+let ``a script's tab dragged onto another's takes its place`` () =
+    let dir = (Directory.CreateTempSubdirectory "tambour-drag").FullName
+    Project.makeWorkspace dir
+    let file name = Path.Combine(dir, name)
+
+    for n in [ "a"; "b"; "c" ] do
+        File.WriteAllText(file (n + ".fsx"), $"let {n} = 1\n")
+
+    let settings = { Project.defaults "a.fsx" with Open = [| "a.fsx"; "b.fsx"; "c.fsx" |] }
+    Project.write dir settings
+    let window = new Shell.MainWindow(Shell.example, Some dir)
+    window.Width <- 1280.0
+    window.Height <- 800.0
+    window.Show()
+    let w = window.Workspaces.[0]
+    pumpUntil 30.0 "the three tabs" (fun () -> w.Scripts.Length = 3)
+    window.CaptureRenderedFrame().Dispose()
+
+    let centre (path: string) =
+        let tab =
+            window.GetVisualDescendants().OfType<Avalonia.Controls.Control>()
+            |> Seq.find (fun c -> c.Tag = box ("script:" + path))
+
+        let o = Avalonia.VisualExtensions.TranslatePoint(tab, Avalonia.Point(tab.Bounds.Width / 2.0, tab.Bounds.Height / 2.0), window)
+        o.Value
+
+    let drag (from: Avalonia.Point) (onto: Avalonia.Point) =
+        window.MouseDown(from, MouseButton.Left, RawInputModifiers.None)
+        window.MouseMove(onto, RawInputModifiers.LeftMouseButton)
+        window.MouseUp(onto, MouseButton.Left, RawInputModifiers.None)
+        Dispatcher.UIThread.RunJobs()
+
+    drag (centre (file "c.fsx")) (centre (file "a.fsx"))
+    pumpUntil 5.0 "c moved first" (fun () -> w.Scripts = [ file "c.fsx"; file "a.fsx"; file "b.fsx" ])
+    window.CaptureRenderedFrame().Dispose()
+    // A click, not a drag: the order stays.
+    let b = centre (file "b.fsx")
+    drag b (Avalonia.Point(b.X + 2.0, b.Y))
+    Assert.Equal<string list>([ file "c.fsx"; file "a.fsx"; file "b.fsx" ], w.Scripts)
+    Assert.Equal<string[]>([| "c.fsx"; "a.fsx"; "b.fsx" |], (Project.read dir).Value.Open)
     window.Close()

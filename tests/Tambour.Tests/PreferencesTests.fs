@@ -236,7 +236,7 @@ let ``the project page edits the shown tab's resolution and fonts in its project
     dialog.Close()
 
     // A tab without a project: no settings to edit, and what would give it some.
-    window.Post Shell.NewScript
+    window.Post Shell.NewWorkspace
     pumpUntil 5.0 "a new tab" (fun () -> window.Workspaces.Length = 2)
     window.Post Shell.OpenPreferences
     pumpUntil 5.0 "the preferences again" (fun () -> window.OwnedWindows.Count = 1)

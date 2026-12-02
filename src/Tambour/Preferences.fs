@@ -63,6 +63,8 @@ type Preferences =
       ActionsOpen: bool
       /// Whether the figure list beside the figure is shown.
       FiguresOpen: bool
+      /// Whether the figure's side of the window is shown, rather than collapsed to its stripe.
+      FigureOpen: bool
       /// Whether the menus are a bar of their own rather than behind ☰, as PyCharm offers.
       MenuBar: bool
       /// The editor's type size, in px.
@@ -96,6 +98,7 @@ let defaults =
       BottomOpen = true
       ActionsOpen = true
       FiguresOpen = true
+      FigureOpen = true
       MenuBar = false
       EditorSize = 14.0
       AutoClose = true
@@ -190,6 +193,7 @@ let read (directory: string) : Preferences =
           BottomOpen = flag "bottom"
           ActionsOpen = flag "actions"
           FiguresOpen = flag "figures"
+          FigureOpen = flag "figure"
           MenuBar =
             (match root.TryGetProperty "menuBar" with
              | true, b -> b.ValueKind = JsonValueKind.True
@@ -232,6 +236,7 @@ let write (directory: string) (preferences: Preferences) =
               "bottom", box preferences.BottomOpen
               "actions", box preferences.ActionsOpen
               "figures", box preferences.FiguresOpen
+              "figure", box preferences.FigureOpen
               "menuBar", box preferences.MenuBar
               "editorSize", box preferences.EditorSize
               "autoClose", box preferences.AutoClose

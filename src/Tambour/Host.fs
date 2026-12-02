@@ -588,6 +588,9 @@ type LazyWorkers(command: Command, init: Init, replay: unit -> Request list) =
     /// Whether there are workers now.
     member _.Live = lock gate (fun () -> current.IsSome)
 
+    /// Which workers these are, to tell their replies from another script's.
+    member val Id = Guid.NewGuid()
+
     member _.Replies: ChannelReader<Reply> = replies.Reader
 
     /// How long since they were last asked something or last answered.
