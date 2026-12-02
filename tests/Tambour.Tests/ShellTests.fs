@@ -116,7 +116,7 @@ let ``an action writes the script, and the figure is run again`` () =
     pumpUntil 30.0 "a figure" (fun () -> not (isNull pane.Picture))
 
     let title () =
-        window.GetVisualDescendants().OfType<TextBox>().FirstOrDefault(fun t -> t.PlaceholderText = "title")
+        window.GetVisualDescendants().OfType<TextBox>().FirstOrDefault(fun t -> t.PlaceholderText = "Title")
 
     pumpUntil 30.0 "the actions" (fun () -> not (isNull (title ())) && (title ()).IsEnabled)
     let more = window.GetVisualDescendants().OfType<Button>().Single(fun b -> b.Name = "more actions")

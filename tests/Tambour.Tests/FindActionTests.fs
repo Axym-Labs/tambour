@@ -29,6 +29,11 @@ let ``a query finds commands by name, by word and by PyCharm's name for them, th
     // By its menu: every command of the Figure menu.
     Assert.True((names "figure").Length >= 9)
     Assert.Empty(names "no such command")
+    // The figure's actions, by their names and by what they do.
+    Assert.Equal("Logit y axis", names "logit" |> List.head)
+    Assert.Contains("Time on x axis, UTC", names "date")
+    Assert.Contains("Colorbar below", names "colorbar")
+    Assert.Contains("Rasterise layers", names "rasterize")
     Assert.Equal(Shell.commands.Length, (names "").Length)
     // A name beginning with the query comes before one with a word that does.
     let both = names "save"
@@ -40,6 +45,18 @@ let private field (window: Window) =
     |> Seq.filter (fun p -> p.IsOpen && not (isNull p.Child))
     |> Seq.collect (fun p -> p.Child.GetVisualDescendants().OfType<TextBox>())
     |> Seq.tryFind (fun t -> t.Name = "find action")
+
+let private pumpUntil (seconds: float) (what: string) (ready: unit -> bool) =
+    // A shared runner is slower than a desk: three times the wait there.
+    let seconds = if Environment.GetEnvironmentVariable "GITHUB_ACTIONS" = "true" then 3.0 * seconds else seconds
+    let clock = Diagnostics.Stopwatch.StartNew()
+
+    while not (ready ()) do
+        if clock.Elapsed.TotalSeconds > seconds then
+            failwith $"{what} did not happen within {seconds} s"
+
+        Dispatcher.UIThread.RunJobs()
+        Thread.Sleep 10
 
 let private press (window: Window) (key: Key) (modifiers: RawInputModifiers) =
     window.KeyPress(key, modifiers, PhysicalKey.None, null)
@@ -129,3 +146,37 @@ let ``in PyCharm's keymap Ctrl+Shift+A and a double Shift open Find action, a he
         window.Close()
     finally
         Preferences.Live.Current <- { Preferences.Live.Current with Keymap = Preferences.TambourKeys }
+
+/// The figure's actions are commands too: before a run there is no figure to act on, and after one
+/// Find action does them as the actions panel would, into the script.
+[<AvaloniaFact>]
+let ``Find action does a figure's action once there is a figure`` () =
+    let script =
+        "open Marey.UnitsOfMeasure\nlet t = Array.init 20 (fun i -> float i * 0.1<s>)\nlet fig = Chart.lineIn U.second U.metre t (t |> Array.map (fun t -> 1.0<m> * t / 1.0<s>))\n"
+
+    let window = new Shell.MainWindow(script)
+    window.Show()
+    let workspace = window.Workspaces.[0]
+    press window Key.F1 RawInputModifiers.None
+    let box = (field window).Value
+    box.Text <- "colorbar"
+    Dispatcher.UIThread.RunJobs()
+    enter box Key.Enter
+    Assert.Equal("Colorbar below cannot be done now", workspace.Model.Status)
+    enter box Key.Escape
+
+    pumpUntil 60.0 "the workers' start" (fun () -> window.Started.IsCompleted)
+    workspace.Post Shell.Run
+    (try
+        pumpUntil 60.0 "the actions" (fun () -> workspace.Model.Actions |> Array.exists (fun o -> o.Kind = "colorbar below" && o.Outcome <> "refused"))
+     with e ->
+        let m = workspace.Model
+        let acts = String.Join(", ", m.Actions |> Array.map (fun o -> $"{o.Kind}={o.Outcome}"))
+        failwith $"{e.Message}; figures {m.Figures.Length}; status {m.Status}; actions {acts}")
+    press window Key.F1 RawInputModifiers.None
+    let box = (field window).Value
+    box.Text <- "colorbar"
+    Dispatcher.UIThread.RunJobs()
+    enter box Key.Enter
+    pumpUntil 30.0 "the script written" (fun () -> workspace.Model.Script.Contains "|> Chart.withColorbarBelow")
+    window.Close()

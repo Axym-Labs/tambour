@@ -2163,6 +2163,14 @@ let private actionsView (model: Model) (dispatch: Msg -> unit) : IView =
         TextBox.create [
             TextBox.placeHolderText watermark
             TextBox.verticalContentAlignment VerticalAlignment.Center
+            // Quiet: no box, a hairline under it, the panel's small type; the figure is what is seen.
+            TextBox.minHeight Tokens.Height.controlSm
+            TextBox.height Tokens.Height.controlSm
+            TextBox.fontSize Tokens.Type.small
+            TextBox.padding (Thickness(Tokens.Space.s1, 0.0))
+            TextBox.background Brushes.Transparent
+            TextBox.borderThickness (Thickness(0.0, 0.0, 0.0, Tokens.border))
+            TextBox.borderBrush (SolidColorBrush model.Look.Roles.Faint)
             TextBox.isEnabled (enabled kind)
             TextBox.tip (tip kind)
             TextBox.text (model.Inputs.TryFind field |> Option.defaultValue "")
@@ -2184,6 +2192,12 @@ let private actionsView (model: Model) (dispatch: Msg -> unit) : IView =
             Button.content label
             Button.isEnabled (enabled kind)
             Button.tip (tip kind)
+            Button.height Tokens.Height.controlSm
+            Button.minHeight Tokens.Height.controlSm
+            Button.fontSize Tokens.Type.small
+            Button.padding (Thickness(Tokens.Space.s2, 0.0))
+            Button.background Brushes.Transparent
+            Button.verticalContentAlignment VerticalAlignment.Center
             Button.verticalAlignment VerticalAlignment.Center
             // Every render's handler, since it reads what is typed now.
             Button.onClick ((fun _ -> spec () |> Option.iter (Act >> dispatch)), SubPatchOptions.Always)
@@ -2193,7 +2207,13 @@ let private actionsView (model: Model) (dispatch: Msg -> unit) : IView =
     let menu kind (label: string) (items: string[]) : IView =
         ComboBox.create [
             ComboBox.placeholderText label
-            ComboBox.minWidth 120.0
+            ComboBox.minWidth 96.0
+            ComboBox.height Tokens.Height.controlSm
+            ComboBox.minHeight Tokens.Height.controlSm
+            ComboBox.fontSize Tokens.Type.small
+            ComboBox.padding (Thickness(Tokens.Space.s2, 0.0))
+            ComboBox.background Brushes.Transparent
+            ComboBox.borderThickness (Thickness 0.0)
             ComboBox.verticalAlignment VerticalAlignment.Center
             ComboBox.dataItems items
             ComboBox.selectedIndex -1
@@ -2239,8 +2259,8 @@ let private actionsView (model: Model) (dispatch: Msg -> unit) : IView =
 
         Button.create [
             Button.name "more actions"
-            Button.width Tokens.Height.control
-            Button.height Tokens.Height.control
+            Button.width Tokens.Height.controlSm
+            Button.height Tokens.Height.controlSm
             Button.padding (Thickness 0.0)
             Button.verticalAlignment VerticalAlignment.Center
             Button.horizontalContentAlignment HorizontalAlignment.Center
@@ -2294,39 +2314,26 @@ let private actionsView (model: Model) (dispatch: Msg -> unit) : IView =
     let note (text: string) : IView =
         TextBlock.create [ TextBlock.margin (Thickness Tokens.Space.s3); TextBlock.textWrapping TextWrapping.Wrap; TextBlock.foreground (SolidColorBrush model.Look.Dim); TextBlock.text text ]
 
-    /// A row's label, in the column of labels.
-    let rowLabel (text: string) : IView =
-        TextBlock.create [
-            TextBlock.width Tokens.Width.label
-            TextBlock.verticalAlignment VerticalAlignment.Center
-            TextBlock.foreground (SolidColorBrush model.Look.Dim)
-            TextBlock.text text
-        ]
-
-    let labelled (text: string) (field: IView) : IView =
-        DockPanel.create [
-            DockPanel.children [
-                Border.create [ Border.dock Dock.Left; Border.child (rowLabel text) ]
-                field
-            ]
-        ]
-
     match Array.tryItem model.Selected model.Figures with
     | Some f when f.Controls > 0 ->
         note "This figure is inside interact { }: it is shown and driven, but the actions edit plot { } blocks and Chart.* pipelines only."
     | Some _ ->
         let small (width: float) (child: IView) : IView = Border.create [ Border.width width; Border.child child ]
 
+        let dash : IView =
+            TextBlock.create [ TextBlock.text "–"; TextBlock.margin (Thickness(Tokens.Space.s1, 0.0)); TextBlock.fontSize Tokens.Type.small; TextBlock.verticalAlignment VerticalAlignment.Center; TextBlock.foreground (SolidColorBrush model.Look.Dim) ]
+
+        // Two quiet rows: what the figure says, then how its axes read. Each field names itself.
         StackPanel.create [
-            StackPanel.margin (Thickness Tokens.Space.s3)
-            StackPanel.spacing Tokens.Space.s2
+            StackPanel.margin (Thickness(Tokens.Space.s3, Tokens.Space.s1, Tokens.Space.s2, Tokens.Space.s1))
+            StackPanel.spacing Tokens.Space.s1
             StackPanel.children [
-                labelled "Title" (input "title" "title" "title" (spec "title"))
                 Grid.create [
-                    Grid.columnDefinitions $"*,{Tokens.Space.s3},*"
+                    Grid.columnDefinitions $"2*,{Tokens.Space.s3},*,{Tokens.Space.s3},*"
                     Grid.children [
-                        Border.create [ Grid.column 0; Border.child (labelled "x label" (input "x label" "x label" "x label" (spec "x label"))) ]
-                        Border.create [ Grid.column 2; Border.child (labelled "y label" (input "y label" "y label" "y label" (spec "y label"))) ]
+                        Border.create [ Grid.column 0; Border.child (input "title" "title" "Title" (spec "title")) ]
+                        Border.create [ Grid.column 2; Border.child (input "x label" "x label" "x label" (spec "x label")) ]
+                        Border.create [ Grid.column 4; Border.child (input "y label" "y label" "y label" (spec "y label")) ]
                     ]
                 ]
                 DockPanel.create [
@@ -2334,18 +2341,17 @@ let private actionsView (model: Model) (dispatch: Msg -> unit) : IView =
                         StackPanel.create [
                             StackPanel.dock Dock.Right
                             StackPanel.orientation Orientation.Horizontal
-                            StackPanel.spacing Tokens.Space.s2
+                            StackPanel.spacing Tokens.Space.s1
                             StackPanel.children [ menu "theme" "Theme" themes; menu "layer" "Add layer" geoms; more ]
                         ]
                         StackPanel.create [
                             StackPanel.orientation Orientation.Horizontal
-                            StackPanel.spacing Tokens.Space.s2
+                            StackPanel.spacing Tokens.Space.s1
                             StackPanel.children [
-                                rowLabel "y axis"
-                                button "log y" "Log" (fun () -> spec "log y" "")
-                                small (2.0 * Tokens.Height.control) (input "y domain" "lo" "from" domain)
-                                TextBlock.create [ TextBlock.text "–"; TextBlock.verticalAlignment VerticalAlignment.Center; TextBlock.foreground (SolidColorBrush model.Look.Dim) ]
-                                small (2.0 * Tokens.Height.control) (input "y domain" "hi" "to" domain)
+                                button "log y" "Log y" (fun () -> spec "log y" "")
+                                small (2.5 * Tokens.Height.control) (input "y domain" "lo" "y from" domain)
+                                dash
+                                small (2.5 * Tokens.Height.control) (input "y domain" "hi" "to" domain)
                             ]
                         ]
                     ]
@@ -2819,6 +2825,18 @@ type Command =
       /// and in the grid edits a cell).
       InEditor: bool }
 
+/// Whether a figure action can be done to the figure shown: the language service has said so.
+let private canAct (kind: string) (m: Model) =
+    m.Actions |> Array.exists (fun o -> o.Kind = kind && o.Outcome <> "refused")
+
+/// A figure action as a message: one with no text to type, or a choice made in the command's name.
+let private act kind (text: string) = Act { Kind = kind; Text = text; Lo = 0.0; Hi = 0.0 }
+
+/// This machine's time zone by its id, where the id is one a script can name.
+let private hereZone =
+    let id = TimeZoneInfo.Local.Id
+    if id.Contains "/" then Some id else None
+
 /// The menus, in the menu bar's order.
 let menus = [ "_File"; "_Edit"; "_Run"; "F_igure"; "_Table"; "_View"; "_Help" ]
 
@@ -2870,6 +2888,18 @@ let commands: Command list =
       c "F_igure" "Delete _all figures" "" [] ClearEntries (fun m -> not m.Gallery.Entries.IsEmpty)
       c "F_igure" "Zoom to _fit" "" [] (SetFit true) (fun m -> m.Gallery.Viewing.IsSome)
       c "F_igure" "Ac_tual size" "" [] (SetFit false) (fun m -> m.Gallery.Viewing.IsSome)
+      // What the actions panel does, written into the script: here too, so Find action finds them.
+      c "F_igure" "Log y axis" "" [] (act "log y" "") (canAct "log y")
+      c "F_igure" "Logit y axis" "" [] (act "logit y" "") (canAct "logit y")
+      c "F_igure" "Asinh y axis" "" [] (act "asinh y" "") (canAct "asinh y")
+      c "F_igure" "Time on x axis, UTC" "" [] (act "time x" "utc") (canAct "time x")
+      c "F_igure" "Time on x axis, local" "" [] (act "time x" "local") (canAct "time x")
+      if hereZone.IsSome then
+          c "F_igure" $"Time on x axis, {hereZone.Value}" "" [] (act "time x" hereZone.Value) (canAct "time x")
+      c "F_igure" "Log colour axis" "" [] (act "log colour" "") (canAct "log colour")
+      c "F_igure" "Colorbar below" "" [] (act "colorbar below" "") (canAct "colorbar below")
+      c "F_igure" "Rasterise layers" "" [] (act "rasterize" "") (canAct "rasterize")
+      c "F_igure" "Fit to the data" "" [] (act "fit" "") (canAct "fit")
       c "_Table" "_New table" "Ctrl+T" [] NewTable always
       c "_Table" "_Import table…" "Ctrl+Shift+I" [] ChooseImport always
       c "_Table" "_Copy a table from another tab…" "" [] ChooseCopyTable always
@@ -2975,7 +3005,16 @@ let private alsoCalled =
           "_Output", "run tool window console"
           "_Files", "project tool window"
           "_Export figure…", "save plot pdf svg png"
-          "Co_mment lines", "line comment" ]
+          "Co_mment lines", "line comment"
+          "Log y axis", "scale logarithmic"
+          "Logit y axis", "scale probability"
+          "Asinh y axis", "scale symlog signed"
+          "Time on x axis, UTC", "date calendar zone dates"
+          "Time on x axis, local", "date calendar zone dates"
+          "Log colour axis", "color scale colorbar norm logarithmic"
+          "Colorbar below", "colour color bar legend"
+          "Rasterise layers", "rasterize raster image vector pdf svg"
+          "Fit to the data", "fit curve regression" ]
 
 /// The commands a query finds, best first: those whose name begins with it, then those with a word
 /// that does, then those whose name, menu or other names hold it; every word of the query must be
@@ -3152,6 +3191,7 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                         for command in commands |> List.filter (fun c -> c.Menu = name) do
                             match command.Msg with
                             | Grid kind when kind = GridCommand.Copy || GridCommand.startsGroup kind -> Separator.create []
+                            | Act { Kind = "log y" } -> Separator.create []
                             | _ -> ()
 
                             menuItem command
