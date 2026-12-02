@@ -12,13 +12,13 @@ source, and the source runs unchanged in plain `dotnet fsi`.
 
 ## Status
 
-0.2.0 is the current release, on Marey 1.0.0-rc.3, for Linux and Windows. It needs no .NET
+0.3.0 is the current release, on Marey 1.1.0, for Linux and Windows. It needs no .NET
 installed, and its packages are on the Releases page.
 
 ## What it does
 
 **Script and figure.** An F# script sits on the left and its figure on the right. Shift+F10 runs
-the script in a worker process, and the figure zooms, pans, reads out under the
+the script in front in a worker process of its own, and the figure zooms, pans, reads out under the
 pointer and shows a live figure's controls. File → Export figure… writes PNG, PDF or SVG, the
 format the save dialog's file type, through Marey's own backends, never through a capture of the
 window.
@@ -27,12 +27,14 @@ window.
 menu's letter opens it; View → Main menu as a bar puts them back in a bar), and at its right the
 script that runs with Run and Stop, Find action and the preferences. The status bar begins with
 where you are: the workspace, the script, the figure on screen. Stripes of tool window buttons
-along the edges open the files (Alt+1), the output (Alt+4), the problems (Alt+6) and the figure
-list, each closing again on a second press.
+along the edges open the files (Alt+1), the output (Alt+4), the problems (Alt+6), the variables,
+the figure and the figure list, each closing again on a second press. The figure's side collapses
+to its stripe, giving the editor the width.
 
-**The figure list** beside the figure keeps every figure each run drew, newest first, as PyCharm's
-Plots window does. The last run's figures are live; an earlier one shows as the picture it drew,
-fitted to the pane or at its own size. Up and Down move through the list, Delete takes one off,
+**The figure list** beside the figure shows the figures the script in front drew on its last run,
+as PyCharm's Plots window does. Its history (the clock in its header) keeps every figure of every
+run and script, newest first; an earlier one shows as the picture it drew, fitted to the pane or at
+its own size. Up and Down move through the list, Delete takes one off,
 and a figure's image saves or copies from the list or the Figure menu. A run that draws a figure
 exactly as before replaces its last picture rather than adding another.
 
@@ -61,6 +63,10 @@ edit the script rather than the figure. They are in the row above the figure, it
 Figure menu and Find action. An action, a fix and typed text share one history, so
 Ctrl+Z takes back each in turn.
 
+**Variables.** After a run, the Variables tab below the script lists the values it binds: each
+name, its type with its units (`float<m/s ^ 2>`), and its value on one line. A click goes to the
+`let` that binds it.
+
 **Tables.** A table is a grid of typed columns, each with a name and a unit, imported from CSV or
 Arrow or typed in. A drag selects a block of cells and Ctrl+drag adds more, which Delete empties
 at once; on whole rows already empty, Delete removes them. Selecting two columns and pressing
@@ -77,10 +83,12 @@ s/√n. The script sees such a column as `Uncertain<m>` (Marey.Uncertainty) and 
 error bars. When a script binds a value with its uncertainty, its budget appears beside the
 figures.
 
-**Workspaces.** Each tab is a workspace with its own scripts, tables, history and worker; nothing
-is shared between tabs. A new workspace saves as a single `.tambour` file: a zip holding the
-scripts, the tables, the workspace's settings and the figure last shown, which serves as its
-thumbnail. File → Export as folder writes the same contents out as plain files. A folder of
+**Workspaces.** A workspace holds an experiment's scripts and tables, and each window tab is one
+workspace; nothing is shared between tabs. Its scripts and tables open as tabs of the editor
+area, the files panel lists them, and Ctrl+N makes another script in it. Every script reads every
+table, keeps its own history and runs in its own worker. A new workspace saves as a single
+`.tambour` file: a zip holding the scripts, the tables, the workspace's settings and the figure
+last shown, which serves as its thumbnail. File → Export as folder writes the same contents out as plain files. A folder of
 scripts opens as a workspace too.
 
 ## Using it
@@ -106,8 +114,9 @@ A workspace on disk, unpacked or exported:
 ```text
 paper/
   figure.fsx
+  analysis.fsx
   tables/trials.csv
-  workspace.json               # the script open, the Marey last run on, export DPI and fonts, the layout
+  workspace.json               # the scripts open and the one in front, the Marey last run on, export DPI and fonts, the layout
   prelude.fsx                  # written by Tambour from the tables
 ```
 
