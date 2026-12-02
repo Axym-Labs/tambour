@@ -156,7 +156,7 @@ type private Worker(send: Reply -> unit, flush: unit -> unit) =
         send (Reply.Controls(controlsOf s.Index s.Live s.State))
         send (Reply.Scene(frameOf s (Wire.encodeWith measurer s.Scene)))
 
-    let evaluated ok exn (diagnostics: Diagnostic[]) (timings: Timings) (prelude: bool) =
+    let evaluated ok exn (diagnostics: Diagnostic[]) (timings: Timings) (prelude: bool) (variables: VariableInfo[]) =
         flush ()
 
         send (
@@ -168,7 +168,8 @@ type private Worker(send: Reply -> unit, flush: unit -> unit) =
                   Exception = Option.toObj exn
                   Timings = timings
                   Heap = GC.GetTotalMemory false
-                  Prelude = prelude }
+                  Prelude = prelude
+                  Variables = variables }
         )
 
     let init (m: Init) =
@@ -238,11 +239,11 @@ type private Worker(send: Reply -> unit, flush: unit -> unit) =
         match laidOut with
         | Error message ->
             // A figure that throws while it is laid out fails the run, as a script that throws does.
-            evaluated false (Some message) run.Diagnostics timings run.Prelude
+            evaluated false (Some message) run.Diagnostics timings run.Prelude [||]
         | Ok next when run.Ok ->
             figures <- run.Found
             shown <- next
-            evaluated true None run.Diagnostics timings run.Prelude
+            evaluated true None run.Diagnostics timings run.Prelude run.Variables
 
             match next, scene with
             | Some s, Some bytes ->
@@ -250,7 +251,7 @@ type private Worker(send: Reply -> unit, flush: unit -> unit) =
                 send (Reply.Scene(frameOf s bytes))
                 snapshots s bytes
             | _ -> ()
-        | Ok _ -> evaluated false run.Exception run.Diagnostics timings run.Prelude
+        | Ok _ -> evaluated false run.Exception run.Diagnostics timings run.Prelude [||]
 
     let select (index: int) =
         match List.tryItem index figures with

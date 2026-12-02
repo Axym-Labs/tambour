@@ -522,3 +522,34 @@ let ``go to definition opens a library's source above the script, and comes back
     Assert.StartsWith("marey/src/", marey.Path)
     pumpUntil 60.0 "Marey's source in the compiler's colours" (fun () -> marey.Classified.Length > 0)
     window.Close()
+
+/// The variables tab lists the run's values; a click on one goes to where the script binds it.
+[<AvaloniaFact>]
+let ``the variables tab lists the run's values and goes to their bindings`` () =
+    let script =
+        "open Marey.UnitsOfMeasure\nlet g = 9.81<m/s^2>\nlet t = Array.init 50 (fun i -> float i * 0.1<s>)\nlet fig = Chart.lineIn U.second U.metre t (t |> Array.map (fun t -> 0.5 * g * t * t))\n"
+
+    let window = new Shell.MainWindow(script)
+    window.Width <- 1280.0
+    window.Height <- 800.0
+    window.Show()
+    pumpUntil 60.0 "the workers' start" (fun () -> window.Started.IsCompleted)
+    let w = window.Workspaces.[0]
+    window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
+    pumpUntil 30.0 "the run's values" (fun () -> w.Model.Variables.Length = 3)
+    window.Post(Shell.ShowBottom 2)
+    let row name () =
+        window.GetVisualDescendants().OfType<Button>() |> Seq.tryFind (fun b -> b.Name = "variable " + name && b.IsEffectivelyVisible)
+
+    pumpUntil 5.0 "the tab's rows" (fun () -> window.CaptureRenderedFrame().Dispose(); (row "t" ()).IsSome)
+    Assert.True(window.GetVisualDescendants().OfType<TextBlock>().Any(fun t -> t.Text = "float<m/s ^ 2>"))
+    save window "variables.png"
+
+    (row "t" ()).Value.RaiseEvent(Avalonia.Interactivity.RoutedEventArgs Button.ClickEvent)
+    Dispatcher.UIThread.RunJobs()
+
+    match w.Model.GoTo with
+    | Some(_, line, column) -> Assert.Equal((3, 4), (line, column))
+    | None -> failwith "no place to go to"
+
+    window.Close()

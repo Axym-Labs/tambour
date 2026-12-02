@@ -527,3 +527,40 @@ let ``workers disposed while starting leave no worker on duty`` () : Task =
         do! starting
         Assert.Equal(None, workers.Pid)
     }
+
+/// The variables tab's list: the values the script binds, in the order it names them, each with
+/// its type, units kept, and its value on one short line; a figure pointed to, not written; none
+/// for a failed run; a binding taken out of the script gone, though the session still holds it.
+[<Fact>]
+let ``a run lists the values its script binds, typed with their units and written short`` () : Task =
+    task {
+        let workers = shared.Value
+
+        let script =
+            "open Marey.UnitsOfMeasure\n"
+            + "let g = 9.81<m/s^2>\n"
+            + "let label = \"free fall\"\n"
+            + "let t = Array.init 1000 (fun i -> float i * 0.01<s>)\n"
+            + "let fig = Chart.lineIn U.second U.metre t (t |> Array.map (fun t -> 0.5 * g * t * t))\n"
+
+        let! e, _ = run workers script
+        Assert.True(e.Ok, sprintf "%A" e)
+        Assert.Equal<string list>([ "g"; "label"; "t"; "fig" ], e.Variables |> Array.map (fun v -> v.Name) |> List.ofArray)
+        let v name = e.Variables |> Array.find (fun v -> v.Name = name)
+        Assert.Equal("float<m/s ^ 2>", (v "g").Type)
+        Assert.Equal("9.81", (v "g").Value)
+        Assert.Equal("\"free fall\"", (v "label").Value)
+        Assert.Equal("float<s> array", (v "t").Type)
+        Assert.StartsWith("1000 items: [|0.0; 0.01; 0.02;", (v "t").Value)
+        Assert.True((v "t").Value.Length <= 160, (v "t").Value)
+        Assert.Equal("a figure: in the figure list", (v "fig").Value)
+
+        // label taken out: no longer listed.
+        let! again, _ = run workers (script.Replace("let label = \"free fall\"\n", ""))
+        Assert.True again.Ok
+        Assert.DoesNotContain("label", again.Variables |> Array.map (fun v -> v.Name))
+
+        let! failed, _ = run workers "let broken : int = \"text\"\n"
+        Assert.False failed.Ok
+        Assert.Empty failed.Variables
+    }

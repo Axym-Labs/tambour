@@ -302,6 +302,7 @@ type Parked =
       Controls: ControlInfo[]
       Playing: Set<int>
       Output: string
+      Variables: VariableInfo[]
       Diagnostics: Diagnostic[]
       Problems: Diagnostic[]
       Actions: ActionOutcome[]
@@ -335,6 +336,8 @@ and Model =
       /// The controls whose time is playing.
       Playing: Set<int>
       Output: string
+      /// The values the last good run bound, as the variables tab lists them.
+      Variables: VariableInfo[]
       Diagnostics: Diagnostic[]
       /// What the language service finds in the script as it is typed.
       Problems: Diagnostic[]
@@ -529,6 +532,8 @@ type Msg =
     | Caret of line: int * column: int
     | ToggleBottom
     | ShowBottom of tab: int
+    /// To where the script binds a value, from the variables tab.
+    | GoToBinding of name: string
     /// A tab of the panel under the script shown, or the panel hidden where that tab is shown
     /// already, as PyCharm's tool windows toggle.
     | ToggleBottomTab of tab: int
@@ -652,6 +657,7 @@ let init (workers: LazyWorkers) (script: string) () : Model * Cmd<Msg> =
       Controls = [||]
       Playing = Set.empty
       Output = ""
+      Variables = [||]
       Diagnostics = [||]
       Problems = [||]
       GoTo = None
@@ -724,6 +730,7 @@ let park (model: Model) : Parked =
       Controls = model.Controls
       Playing = model.Playing
       Output = model.Output
+      Variables = model.Variables
       Diagnostics = model.Diagnostics
       Problems = model.Problems
       Actions = model.Actions
@@ -752,6 +759,7 @@ let unpark (p: Parked) (model: Model) : Model =
         Controls = p.Controls
         Playing = p.Playing
         Output = p.Output
+        Variables = p.Variables
         Diagnostics = p.Diagnostics
         Problems = p.Problems
         GoTo = Some((match model.GoTo with Some(s, _, _) -> s + 1 | None -> 0), fst p.Caret, snd p.Caret)
@@ -784,6 +792,7 @@ let fresh (workers: LazyWorkers) (path: string) (text: string) : Parked =
       Controls = [||]
       Playing = Set.empty
       Output = ""
+      Variables = [||]
       Diagnostics = [||]
       Problems = [||]
       Actions = [||]
@@ -1450,6 +1459,8 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
                     Gallery = (if e.Ok then Gallery.startRun (scriptName model) model.Gallery else model.Gallery)
                     Figures = e.Figures
                     Selected = e.Selected
+                    // A run that failed leaves the last good run's values listed.
+                    Variables = (if e.Ok then e.Variables else model.Variables)
                     Picture = (if e.Selected < 0 then null else model.Picture)
                     Controls = (if e.Selected < 0 then [||] else model.Controls)
                     Diagnostics = e.Diagnostics
@@ -2246,6 +2257,17 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         let next = { model with BottomOpen = not model.BottomOpen }
         keepPanes next
         next, Cmd.none
+    | GoToBinding name ->
+        let m = Text.RegularExpressions.Regex.Match(model.Script, @"\blet\s+(?:mutable\s+|rec\s+|private\s+)*(" + Text.RegularExpressions.Regex.Escape name + @")\b")
+
+        if m.Success then
+            let at = m.Groups.[1].Index
+            let before = model.Script.Substring(0, at)
+            let line = before |> Seq.filter ((=) '\n') |> Seq.length
+            let column = at - (before.LastIndexOf '\n' + 1)
+            update env (GoTo(line + 1, column)) model
+        else
+            { model with Status = $"{name} is not bound by a let in this script" }, Cmd.none
     | ShowBottom tab ->
         let next = { model with BottomOpen = true; BottomTab = tab }
         if not model.BottomOpen then keepPanes next
@@ -3304,6 +3326,7 @@ let commands: Command list =
           { c "_Table" header keys [] (Grid kind) (fun m -> m.Tab > 0) with InGrid = true }
       c "_View" "_Problems" "Ctrl+Shift+M" [ "Alt+D6" ] (ToggleBottomTab 0) always
       c "_View" "_Output" "Ctrl+Shift+U" [ "Alt+D4" ] (ToggleBottomTab 1) always
+      c "_View" "_Variables" "" [] (ToggleBottomTab 2) always
       c "_View" "_Bottom panel" "Ctrl+J" [] ToggleBottom always
       c "_View" "_Actions" "Ctrl+Shift+A" [] ToggleActions always
       c "_View" "Fi_gure" "" [] ToggleFigure always
@@ -3393,6 +3416,7 @@ let private alsoCalled =
           "_Close tab", "close editor"
           "F_ull view", "hide all tool windows"
           "Figure _list", "plots"
+          "_Variables", "explorer values watch inspect data"
           "Fi_gure", "plot pane side collapse hide show"
           "Figure _history", "plots earlier runs previous"
           "_Delete figure", "close plot"
@@ -3970,9 +3994,93 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
     let bottomHeader =
         paneHeader
             [ paneTab "Problems" None (Some model.Problems.Length) (model.BottomTab = 0) (fun () -> dispatch (ShowBottom 0))
-              paneTab "Output" None None (model.BottomTab = 1) (fun () -> dispatch (ShowBottom 1)) ]
+              paneTab "Output" None None (model.BottomTab = 1) (fun () -> dispatch (ShowBottom 1))
+              paneTab "Variables" None (if model.Variables.Length > 0 then Some model.Variables.Length else None) (model.BottomTab = 2) (fun () -> dispatch (ShowBottom 2)) ]
             []
             [ paneAction "M4.5,6.5 L8,10 L11.5,6.5" (tipOf "Hide the panel" "_Bottom panel") false (fun () -> dispatch ToggleBottom) ]
+
+    /// The values the last good run bound: name, type with its units, and the value written short;
+    /// a click goes to where the script binds it, the menu copies.
+    let variablesView : IView =
+        let cell (width: float option) (text: string) (colour: Color) (mono: bool) : IView =
+            TextBlock.create [
+                match width with
+                | Some w -> TextBlock.width w
+                | None -> ()
+                TextBlock.text text
+                TextBlock.foreground (brush colour)
+                TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                TextBlock.verticalAlignment VerticalAlignment.Center
+                TextBlock.margin (Thickness(0.0, 0.0, Tokens.Space.s3, 0.0))
+                if mono then TextBlock.fontFamily Palette.code
+            ]
+
+        let row (v: VariableInfo) : IView =
+            Button.create [
+                Button.name ("variable " + v.Name)
+                Button.background Brushes.Transparent
+                Button.horizontalAlignment HorizontalAlignment.Stretch
+                Button.horizontalContentAlignment HorizontalAlignment.Stretch
+                Button.padding (Thickness(Tokens.Space.s3, 0.0))
+                Button.minHeight Tokens.Height.row
+                Button.cornerRadius (CornerRadius 0.0)
+                Button.tip $"{v.Name} : {v.Type}\n{v.Value}"
+                Button.onClick ((fun _ -> dispatch (GoToBinding v.Name)), SubPatchOptions.Always)
+                Button.contextMenu (
+                    ContextMenu.create [
+                        ContextMenu.viewItems [
+                            MenuItem.create [ MenuItem.header "Copy _value"; MenuItem.onClick ((fun e -> copyFrom e.Source v.Value), SubPatchOptions.Always) ]
+                            MenuItem.create [ MenuItem.header "Copy _name"; MenuItem.onClick ((fun e -> copyFrom e.Source v.Name), SubPatchOptions.Always) ]
+                            MenuItem.create [ MenuItem.header "_Go to its binding"; MenuItem.onClick ((fun _ -> dispatch (GoToBinding v.Name)), SubPatchOptions.Always) ]
+                        ]
+                    ]
+                )
+                Button.content (
+                    DockPanel.create [
+                        DockPanel.children [
+                            Border.create [ DockPanel.dock Dock.Left; Border.child (cell (Some 160.0) v.Name look.Text true) ]
+                            Border.create [ DockPanel.dock Dock.Left; Border.child (cell (Some 200.0) v.Type look.Dim true) ]
+                            cell None v.Value look.Text true
+                        ]
+                    ]
+                )
+            ]
+
+        let header (text: string) (width: float option) : IView =
+            TextBlock.create [
+                match width with
+                | Some w -> TextBlock.width w
+                | None -> ()
+                TextBlock.text text
+                TextBlock.fontSize Tokens.Type.small
+                TextBlock.fontWeight FontWeight.SemiBold
+                TextBlock.foreground (brush look.Dim)
+                TextBlock.margin (Thickness(0.0, 0.0, Tokens.Space.s3, 0.0))
+            ]
+
+        if model.Variables.Length = 0 then
+            TextBlock.create [
+                TextBlock.margin (Thickness Tokens.Space.s3)
+                TextBlock.foreground (brush look.Dim)
+                TextBlock.text (if model.Figures.Length = 0 && model.Output = "" then "Run the script to see the values it binds." else "The script binds no value.")
+            ]
+        else
+            DockPanel.create [
+                DockPanel.children [
+                    DockPanel.create [
+                        DockPanel.dock Dock.Top
+                        DockPanel.margin (Thickness(Tokens.Space.s3, Tokens.Space.s1))
+                        DockPanel.children [
+                            Border.create [ DockPanel.dock Dock.Left; Border.child (header "Name" (Some 160.0)) ]
+                            Border.create [ DockPanel.dock Dock.Left; Border.child (header "Type" (Some 200.0)) ]
+                            header "Value" None
+                        ]
+                    ]
+                    ScrollViewer.create [
+                        ScrollViewer.content (StackPanel.create [ StackPanel.children [ for v in model.Variables -> row v ] ])
+                    ]
+                ]
+            ]
 
     let bottomPanel =
         TabControl.create [
@@ -4009,6 +4117,10 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                             TextBox.textWrapping TextWrapping.Wrap
                         ]
                     )
+                ]
+                TabItem.create [
+                    TabItem.header "Variables"
+                    TabItem.content variablesView
                 ]
             ]
         ]
@@ -4368,9 +4480,12 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                                     ]
                                 ]
                                 TextBlock.create [
-                                    TextBlock.text (
-                                        let title = if model.Gallery.History then "History" else "Figures"
-                                        if listedNow.IsEmpty then title else $"{title}  {listedNow.Length}"
+                                    // No count: the header's buttons leave room for a word, and the list shows them.
+                                    TextBlock.text (if model.Gallery.History then "History" else "Figures")
+                                    TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                                    TextBlock.tip (
+                                        let n = listedNow.Length
+                                        if model.Gallery.History then $"{n} figures of every run" else $"{n} figures of the last run"
                                     )
                                     TextBlock.fontSize Tokens.Type.small
                                     TextBlock.foreground (brush look.Dim)
@@ -4750,7 +4865,8 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
             Dock.Left
             [ stripeButton "M2,4.5 V12.5 H14 V6 H8 L6.5,4.5 Z" "_Files" "Files" (model.FilesOpen && model.Project.IsSome) model.Project.IsSome ToggleFiles ]
             [ stripeButton "M2.5,3 H13.5 V13 H2.5 Z M5,6.5 L7,8 L5,9.5 M8.5,10 H11" "_Output" "Output" (model.BottomOpen && model.BottomTab = 1) true (ToggleBottomTab 1)
-              stripeButton "M8,1.75 A6.25,6.25 0 1 1 7.99,1.75 Z M8,4.75 V8.75 M8,11.2 V11.21" "_Problems" "Problems" (model.BottomOpen && model.BottomTab = 0) true (ToggleBottomTab 0) ]
+              stripeButton "M8,1.75 A6.25,6.25 0 1 1 7.99,1.75 Z M8,4.75 V8.75 M8,11.2 V11.21" "_Problems" "Problems" (model.BottomOpen && model.BottomTab = 0) true (ToggleBottomTab 0)
+              stripeButton "M3,3.5 H6 M3,8 H6 M3,12.5 H6 M8.5,3.5 H13 M8.5,8 H13 M8.5,12.5 H13" "_Variables" "Variables" (model.BottomOpen && model.BottomTab = 2) true (ToggleBottomTab 2) ]
 
     let rightStripe =
         stripe
