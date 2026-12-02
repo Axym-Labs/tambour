@@ -476,3 +476,58 @@ let ``a workspace's scripts open as its own tabs, each with its history, and com
     Dispatcher.UIThread.RunJobs()
     Assert.Equal<string list>([ file "b.fsx"; file "c.fsx" ], Shell.openScripts w.Model)
     again.Close()
+
+/// Inside a workspace: New script makes one of its own beside the others; a script put aside
+/// follows a rename and closes when deleted, the workspace staying; closing one with changes asks,
+/// and saves it when told to.
+[<AvaloniaFact>]
+let ``a workspace makes, renames, deletes and closes its scripts in place`` () =
+    let dir = (Directory.CreateTempSubdirectory "tambour-scripts").FullName
+    Project.makeWorkspace dir
+    let file name = Path.Combine(dir, name)
+    File.WriteAllText(file "a.fsx", "let a = 1\n")
+    Project.write dir (Project.defaults "a.fsx")
+
+    let window = new Shell.MainWindow(Shell.example, Some dir)
+    window.Show()
+    let w = window.Workspaces.[0]
+    pumpUntil 30.0 "a.fsx open" (fun () -> w.Model.Path = Some(file "a.fsx"))
+
+    window.Post(Shell.NewScriptNamed "b")
+    pumpUntil 10.0 "b made and in front" (fun () -> w.Model.Path = Some(file "b.fsx"))
+    Assert.True(File.Exists(file "b.fsx"))
+    Assert.Equal(1, window.Workspaces.Length)
+    window.Post(Shell.NewScriptNamed "a")
+    Dispatcher.UIThread.RunJobs()
+    Assert.Contains("is there already", w.Model.Status)
+
+    // a, put aside, renamed on disk: it follows, its text and place kept.
+    window.Post(Shell.RenameTo(file "a.fsx", "first"))
+    pumpUntil 10.0 "a renamed" (fun () -> List.contains (file "first.fsx") w.Scripts)
+    Assert.Equal<string list>([ file "first.fsx"; file "b.fsx" ], w.Scripts)
+    window.Post(Shell.Activate(file "first.fsx"))
+    Dispatcher.UIThread.RunJobs()
+    Assert.Equal("let a = 1\n", w.Model.Script)
+
+    // b, put aside, deleted: it closes, and the workspace stays with first.
+    window.Post(Shell.DeleteNow [ file "b.fsx" ])
+    pumpUntil 10.0 "b closed" (fun () -> w.Scripts = [ file "first.fsx" ])
+    Assert.Equal(1, window.Workspaces.Length)
+
+    // A changed script closed: asked, and saved when told to.
+    window.Post(Shell.NewScriptNamed "c")
+    pumpUntil 10.0 "c in front" (fun () -> w.Model.Path = Some(file "c.fsx"))
+    window.Post(Shell.Edited({ Offset = 0; Removed = ""; Inserted = "let c = 3\n" }, "let c = 3\n"))
+    window.Post(Shell.Activate(file "first.fsx"))
+    Dispatcher.UIThread.RunJobs()
+    let before = App.AnswerUnsaved
+
+    try
+        App.AnswerUnsaved <- Some SaveIt
+        window.Post(Shell.CloseScript(file "c.fsx"))
+        pumpUntil 10.0 "c closed" (fun () -> w.Scripts = [ file "first.fsx" ])
+    finally
+        App.AnswerUnsaved <- before
+
+    Assert.Equal("let c = 3\n", File.ReadAllText(file "c.fsx"))
+    window.Close()

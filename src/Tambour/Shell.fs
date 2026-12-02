@@ -231,6 +231,8 @@ type Tabs =
       ConfirmDelete: string list -> Task<bool>
       /// Asks a question with two answers, the yes and the no named; true for yes.
       Confirm: string -> string -> string -> Task<bool>
+      /// Asks what to do with the unsaved work named: save it, drop it, or keep it as it is.
+      AskUnsaved: string list -> Task<Unsaved>
       /// A script moved: the tab showing it follows it.
       Renamed: string -> string -> unit
       /// Files deleted: a tab showing one of them closes, as there is nothing left to save.
@@ -432,6 +434,15 @@ type Msg =
     | Activate of path: string
     /// Closes an open script of the workspace that is not the one in front.
     | CloseScript of path: string
+    /// Closes a script put aside, its changes saved first or dropped as answered.
+    | CloseScriptAs of path: string * Unsaved
+    /// A new script of the workspace, by the name asked for.
+    | NewScriptNamed of string
+    /// A script of the workspace moved to another name on disk.
+    | ScriptMoved of before: string * after: string
+    /// Scripts of the workspace deleted on disk: closed without asking, as there is nothing left
+    /// to save them to.
+    | ScriptsDeleted of string list
     /// What a script's workers said, by which workers they are.
     | FromWorkers of workers: Guid * Reply
     /// A message about a script that may not be the one in front: applied to it where it is.
@@ -1260,10 +1271,70 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
     | CloseScript path ->
         match model.Parked.TryFind path with
         | Some p when p.Script <> p.Saved ->
-            { model with Status = $"{Path.GetFileName path} has changes not saved; save it first" }, Cmd.none
-        | parked ->
-            parked |> Option.iter (fun p -> (p.Workers :> IDisposable).Dispose())
-            { model with Parked = model.Parked.Remove path; Order = model.Order |> List.filter ((<>) path) }, Cmd.none
+            model, Cmd.OfTask.either (fun () -> env.Tabs.AskUnsaved [ Path.GetFileName path ]) () (fun answer -> CloseScriptAs(path, answer)) Failed
+        | _ -> update env (CloseScriptAs(path, Discard)) model
+    | CloseScriptAs(_, Keep) -> model, Cmd.none
+    | CloseScriptAs(path, answer) ->
+        match model.Parked.TryFind path with
+        | Some p ->
+            try
+                if answer = SaveIt && p.Script <> p.Saved then
+                    File.WriteAllText(path, p.Script)
+                    model.Bundle |> Option.iter (Bundle.sync >> ignore)
+
+                (p.Workers :> IDisposable).Dispose()
+                { model with Parked = model.Parked.Remove path; Order = model.Order |> List.filter ((<>) path) }, Cmd.none
+            with e ->
+                { model with Status = $"not saved: {e.Message}" }, Cmd.none
+        | None -> { model with Order = model.Order |> List.filter ((<>) path) }, Cmd.none
+    | ScriptMoved(before, after) ->
+        let at p = if p = before then after else p
+
+        { model with
+            Order = model.Order |> List.map at
+            Parked =
+                match model.Parked.TryFind before with
+                | Some p -> model.Parked.Remove(before).Add(after, { p with Path = Some after })
+                | None -> model.Parked },
+        Cmd.ofMsg FilesChanged
+    | ScriptsDeleted files ->
+        let gone p = List.contains p files
+
+        for KeyValue(path, p) in model.Parked do
+            if gone path then (p.Workers :> IDisposable).Dispose()
+
+        let model = { model with Parked = model.Parked |> Map.filter (fun p _ -> not (gone p)); Order = model.Order |> List.filter (gone >> not) }
+
+        match model.Path with
+        | Some front when gone front ->
+            // Another comes to the front; the deleted one's text goes with it.
+            match openScripts model |> List.filter ((<>) front) with
+            | other :: _ ->
+                let next, cmd = update env (Activate other) model
+                let dropped = next.Parked.TryFind front
+                dropped |> Option.iter (fun p -> (p.Workers :> IDisposable).Dispose())
+                { next with Parked = next.Parked.Remove front; Order = next.Order |> List.filter ((<>) front) }, Cmd.batch [ cmd; Cmd.ofMsg FilesChanged ]
+            | [] -> model, Cmd.ofMsg FilesChanged
+        | _ -> model, Cmd.ofMsg FilesChanged
+    | NewScriptNamed name ->
+        match model.Project with
+        | Some dir ->
+            let name = (if name.EndsWith ".fsx" then name.Substring(0, name.Length - 4) else name).Trim()
+            let target = Path.Combine(dir, name + ".fsx")
+
+            if name = "" || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name + ".fsx" = Tambour.Data.Prelude.FileName then
+                { model with Status = $"no script made: {name} is not a script's name" }, Cmd.none
+            elif File.Exists target then
+                { model with Status = $"no script made: {Path.GetFileName target} is there already" }, Cmd.none
+            else
+                try
+                    File.WriteAllText(target, "")
+                    model.Bundle |> Option.iter (Bundle.sync >> ignore)
+                    let next, cmd = update env (Activate target) model
+                    { next with Status = $"made {Path.GetFileName target}" }, Cmd.batch [ cmd; Cmd.ofMsg FilesChanged ]
+                with e ->
+                    { model with Status = $"no script made: {e.Message}" }, Cmd.none
+        | None -> model, Cmd.none
     | FromWorkers(id, reply) when id = model.Workers.Id -> update env (Replied reply) model
     | FromWorkers(id, reply) ->
         match model.Parked |> Map.tryFindKey (fun _ p -> p.Workers.Id = id) with
@@ -2150,6 +2221,14 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         | _ -> ()
 
         model, Cmd.none
+    // In a workspace saved somewhere, a new script is one of its own, beside the others.
+    | NewScript when model.Project.IsSome && model.Path.IsSome ->
+        let dir = model.Project.Value
+        let suggested =
+            Seq.initInfinite (fun i -> if i = 0 then "script" else $"script{i + 1}")
+            |> Seq.find (fun n -> not (File.Exists(Path.Combine(dir, n + ".fsx"))))
+
+        model, Cmd.OfTask.either (fun () -> env.Tabs.AskName "New script" suggested) () (Option.map NewScriptNamed >> Option.defaultValue Dismissed) Failed
     | NewScript ->
         env.Tabs.New()
         model, Cmd.none
@@ -2217,7 +2296,8 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             | Error why -> { model with Status = $"not renamed: {why}" }, Cmd.none
     | Renamed target ->
         let settings = model.Settings |> Option.map (fun s -> { s with Script = Path.GetFileName target })
-        { model with Path = Some target; Settings = settings }, Cmd.ofMsg FilesChanged
+        let order = model.Order |> List.map (fun p -> if Some p = model.Path then target else p)
+        { model with Path = Some target; Settings = settings; Order = order }, Cmd.ofMsg FilesChanged
     | DuplicateFile path ->
         let dir = Path.GetDirectoryName path
         let stem = Path.GetFileNameWithoutExtension path
@@ -3340,9 +3420,11 @@ let unsaved (model: Model) : string list =
 
 /// What its tab is called: the bundle's name where it is one, the script's otherwise.
 let workspaceName (model: Model) =
-    match model.Bundle with
-    | Some file -> Path.GetFileNameWithoutExtension file
-    | None -> scriptName model
+    match model.Bundle, model.Project with
+    | Some file, _ -> Path.GetFileNameWithoutExtension file
+    // A folder workspace of several scripts is its folder; of one, its script, as before.
+    | None, Some dir when (openScripts model).Length > 1 -> Path.GetFileName dir
+    | None, _ -> scriptName model
 
 /// What a workspace's directory is called where it is shown: the bundle's file it was unpacked
 /// from, not its cache's name, or the directory's own.
@@ -3357,6 +3439,7 @@ let title (model: Model) =
 
     match model.Bundle with
     | Some file -> $"{scriptName model} in {Path.GetFileName file}{mark} — Tambour"
+    | None when (openScripts model).Length > 1 && model.Project.IsSome -> $"{scriptName model} in {Path.GetFileName model.Project.Value}{mark} — Tambour"
     | None -> $"{scriptName model}{mark} — Tambour"
 
 /// The figure list's thumbnails, decoded once per picture and dropped with it.
@@ -3970,8 +4053,16 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
     // the rest muted, a dot at the end of each unsaved; the shown one's tables under it.
     let fileItem (path: string) : IView =
         let shown = model.Path = Some path
-        let unsaved = if shown then not (unsaved model).IsEmpty else model.OpenTabs.TryFind path = Some true
-        let opened = shown || model.OpenTabs.ContainsKey path
+        let parked = model.Parked.TryFind path
+
+        let unsaved =
+            if shown then model.Script <> model.Saved
+            else
+                match parked with
+                | Some p -> p.Script <> p.Saved
+                | None -> model.OpenTabs.TryFind path = Some true
+
+        let opened = shown || List.contains path (openScripts model) || model.OpenTabs.ContainsKey path
 
         let dot: IView option =
             if unsaved then
@@ -5092,6 +5183,7 @@ type Workspace(script: string, path: string option, language: LanguageService, t
           AskName = fun title current -> owner.AskName title current
           ConfirmDelete = fun files -> owner.ConfirmDelete files
           Confirm = fun question yes no -> owner.Confirm question yes no
+          AskUnsaved = fun names -> owner.AskUnsaved names
           Renamed = fun before after -> owner.Renamed before after
           Deleted = fun files -> owner.Deleted files
           Detach = fun () -> owner.Detach()
@@ -5208,6 +5300,9 @@ type Workspace(script: string, path: string option, language: LanguageService, t
 
     /// The script's name.
     member _.ScriptName = scriptName latest
+
+    /// Its open scripts, in their order, the one in front among them.
+    member _.Scripts = openScripts latest
 
     /// What its tab shows: the bundle's name where it is one, the script's otherwise.
     member _.TabName = workspaceName latest
@@ -5552,18 +5647,25 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
           AskName = fun title current -> askName title current
           ConfirmDelete = fun files -> confirmDelete files
           Confirm = fun question yes no -> confirm question yes no
+          AskUnsaved = fun names -> ask names
           // A script moved or deleted is followed in every window of the group.
           Renamed =
             fun before after ->
                 for win in group.Windows do
                     for (w: Workspace) in (win :?> MainWindow).Workspaces do
                         if w.Path = Some before then w.Post(Renamed after)
+                        elif List.contains before w.Scripts then w.Post(ScriptMoved(before, after))
           Deleted =
             fun files ->
                 for win in List.ofSeq group.Windows do
                     for (w: Workspace) in (win :?> MainWindow).Workspaces do
+                        let scripts = w.Scripts
+                        let left = scripts |> List.filter (fun p -> not (List.contains p files))
+
                         match w.Path with
-                        | Some p when List.contains p files -> (win :?> MainWindow).Forget w
+                        // Its only script, or all of them: the workspace goes.
+                        | Some p when List.contains p files && left.IsEmpty -> (win :?> MainWindow).Forget w
+                        | _ when left.Length < scripts.Length -> w.Post(ScriptsDeleted files)
                         | _ -> ()
           Detach = fun () -> if workspaces.Count > 1 then detach (self ()) None |> ignore
           Preferences = fun () -> openPreferences ()
