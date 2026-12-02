@@ -396,3 +396,83 @@ let ``many tables' tabs scroll beside Add rather than under it`` () =
         frame.Save(Path.Combine(dir, "many-tables.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default)
 
     window.Close()
+
+/// A workspace of several scripts: each opens beside the others in one window tab, keeps its own
+/// text and history, runs in its own workers, and the open scripts and the one in front come back
+/// when the workspace opens again.
+[<AvaloniaFact>]
+let ``a workspace's scripts open as its own tabs, each with its history, and come back in order`` () =
+    let dir = (Directory.CreateTempSubdirectory "tambour-scripts").FullName
+    Project.makeWorkspace dir
+    let file name = Path.Combine(dir, name)
+    File.WriteAllText(file "a.fsx", decay)
+    File.WriteAllText(file "b.fsx", "let b = 2\n")
+    File.WriteAllText(file "c.fsx", "let c = 3\n")
+    Project.write dir (Project.defaults "a.fsx")
+
+    let window = new Shell.MainWindow(Shell.example, Some dir)
+    window.Show()
+    pumpUntil 60.0 "the workers' start" (fun () -> window.Started.IsCompleted)
+    let workspace = window.Workspaces.[0]
+    pumpUntil 30.0 "a.fsx open" (fun () -> workspace.Model.Path = Some(file "a.fsx"))
+
+    // b opens beside a, in the same window tab.
+    window.Post(Shell.OpenTab(file "b.fsx"))
+    pumpUntil 10.0 "b in front" (fun () -> workspace.Model.Path = Some(file "b.fsx"))
+    Assert.Equal(1, window.Workspaces.Length)
+    Assert.Equal("let b = 2\n", workspace.Model.Script)
+    let aWorkers = workspace.Model.Parked.[file "a.fsx"].Workers
+    Assert.NotEqual(aWorkers.Id, workspace.Model.Workers.Id)
+
+    // Typed into b: b's history has it, a's has not.
+    window.Post(Shell.Edited({ Offset = 0; Removed = ""; Inserted = "// typed\n" }, "// typed\nlet b = 2\n"))
+    Dispatcher.UIThread.RunJobs()
+    Assert.Equal(1, workspace.Model.History.Done.Length)
+    Assert.Contains("b.fsx", Shell.unsaved workspace.Model)
+
+    // a's run, begun when the workspace opened, answers to a, wherever it is.
+    pumpUntil 60.0 "a's run done" (fun () ->
+        match workspace.Model.Parked.TryFind(file "a.fsx") with
+        | Some a -> not a.Running && a.Figures.Length = 1
+        | None -> false)
+    Assert.Empty(workspace.Model.Figures)
+    window.Post(Shell.Activate(file "a.fsx"))
+    Dispatcher.UIThread.RunJobs()
+    Assert.Equal(decay, workspace.Model.Script)
+    Assert.Equal("fig", workspace.Model.Figures.[0].Name)
+    Assert.Empty(workspace.Model.History.Done)
+    // b's change waits, and is still unsaved.
+    Assert.Contains("b.fsx", Shell.unsaved workspace.Model)
+
+    // Undo in a takes nothing of b's.
+    window.Post Shell.Undo
+    Dispatcher.UIThread.RunJobs()
+    Assert.Equal(decay, workspace.Model.Script)
+
+    window.Post(Shell.OpenTab(file "c.fsx"))
+    pumpUntil 10.0 "c in front" (fun () -> workspace.Model.Path = Some(file "c.fsx"))
+    window.Post(Shell.Activate(file "b.fsx"))
+    Dispatcher.UIThread.RunJobs()
+    window.Post Shell.Save
+    pumpUntil 10.0 "everything saved" (fun () -> (Shell.unsaved workspace.Model).IsEmpty)
+    Assert.Equal("// typed\nlet b = 2\n", File.ReadAllText(file "b.fsx"))
+    let settings = (Project.read dir).Value
+    Assert.Equal<string[]>([| "a.fsx"; "b.fsx"; "c.fsx" |], settings.Open)
+    Assert.Equal("b.fsx", settings.Script)
+    window.Close()
+
+    // Opened again: the same tabs, b in front, a and c read when chosen.
+    let again = new Shell.MainWindow(Shell.example, Some dir)
+    again.Show()
+    let w = again.Workspaces.[0]
+    pumpUntil 30.0 "b open" (fun () -> w.Model.Path = Some(file "b.fsx"))
+    Assert.Equal<string list>([ file "a.fsx"; file "b.fsx"; file "c.fsx" ], Shell.openScripts w.Model)
+    again.Post(Shell.Activate(file "c.fsx"))
+    Dispatcher.UIThread.RunJobs()
+    Assert.Equal("let c = 3\n", w.Model.Script)
+
+    // Closing one leaves the others.
+    again.Post(Shell.CloseScript(file "a.fsx"))
+    Dispatcher.UIThread.RunJobs()
+    Assert.Equal<string list>([ file "b.fsx"; file "c.fsx" ], Shell.openScripts w.Model)
+    again.Close()

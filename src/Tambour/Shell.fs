@@ -247,7 +247,8 @@ type Tabs =
 /// What a workspace runs with: its workers, started when first asked, the language service it
 /// shares with the other workspaces, the control it is drawn in, and the window's tabs.
 type Env =
-    { Workers: LazyWorkers
+    { /// Workers for a script opened beside the others, started when it first runs.
+      NewWorkers: unit -> LazyWorkers
       Language: LanguageService
       Host: Control
       Tabs: Tabs }
@@ -283,8 +284,44 @@ type Place =
       Line: int
       Column: int }
 
-type Model =
+/// A script of the workspace that is not the one in front: what is its own, kept while another is
+/// edited and given back when it is chosen again. Its workers go on answering, and what they say is
+/// applied to it here.
+type Parked =
     { Script: string
+      Path: string option
+      Saved: string
+      History: History.History
+      Workers: LazyWorkers
+      Figures: FigureInfo[]
+      Selected: int
+      Picture: Picture
+      Readout: ReadoutState option
+      Controls: ControlInfo[]
+      Playing: Set<int>
+      Output: string
+      Diagnostics: Diagnostic[]
+      Problems: Diagnostic[]
+      Actions: ActionOutcome[]
+      Columns: string[]
+      Inputs: Map<string, string>
+      Running: bool
+      ActionNote: string
+      ShowFigure: string option
+      Caret: int * int
+      Sources: Opened list
+      Shown: int
+      Back: Place list }
+
+and Model =
+    { Script: string
+      /// The workers that run the script in front.
+      Workers: LazyWorkers
+      /// The workspace's scripts open as tabs, by path, in their order; the one in front among them.
+      Order: string list
+      /// The open scripts not in front, by path. One in `Order` and not here is read from its file
+      /// when it is first chosen.
+      Parked: Map<string, Parked>
       Figures: FigureInfo[]
       Selected: int
       Picture: Picture
@@ -391,6 +428,14 @@ type Model =
       SourceGoTo: (int * int * int) option }
 
 type Msg =
+    /// Brings an open script of the workspace to the front, reading it first if it was not open.
+    | Activate of path: string
+    /// Closes an open script of the workspace that is not the one in front.
+    | CloseScript of path: string
+    /// What a script's workers said, by which workers they are.
+    | FromWorkers of workers: Guid * Reply
+    /// A message about a script that may not be the one in front: applied to it where it is.
+    | ForScript of path: string * Msg
     | Edited of History.TextEdit * string
     | Undo
     | Redo
@@ -564,10 +609,13 @@ let private keepPanes (model: Model) =
         with _ ->
             ()
 
-let init (script: string) () : Model * Cmd<Msg> =
+let init (workers: LazyWorkers) (script: string) () : Model * Cmd<Msg> =
     let panes = preferences ()
 
     { Script = script
+      Workers = workers
+      Order = []
+      Parked = Map.empty
       Figures = [||]
       Selected = -1
       Picture = null
@@ -632,6 +680,99 @@ let init (script: string) () : Model * Cmd<Msg> =
 /// The script's name, as its tab and the window's title show it.
 let scriptName (model: Model) = model.Path |> Option.map Path.GetFileName |> Option.defaultValue "untitled"
 
+/// What is the front script's own, put aside.
+let park (model: Model) : Parked =
+    { Script = model.Script
+      Path = model.Path
+      Saved = model.Saved
+      History = model.History
+      Workers = model.Workers
+      Figures = model.Figures
+      Selected = model.Selected
+      Picture = model.Picture
+      Readout = model.Readout
+      Controls = model.Controls
+      Playing = model.Playing
+      Output = model.Output
+      Diagnostics = model.Diagnostics
+      Problems = model.Problems
+      Actions = model.Actions
+      Columns = model.Columns
+      Inputs = model.Inputs
+      Running = model.Running
+      ActionNote = model.ActionNote
+      ShowFigure = model.ShowFigure
+      Caret = model.Caret
+      Sources = model.Sources
+      Shown = model.Shown
+      Back = model.Back }
+
+/// A script put aside, in front again; the workspace's own state as it is.
+let unpark (p: Parked) (model: Model) : Model =
+    { model with
+        Script = p.Script
+        Path = p.Path
+        Saved = p.Saved
+        History = p.History
+        Workers = p.Workers
+        Figures = p.Figures
+        Selected = p.Selected
+        Picture = p.Picture
+        Readout = p.Readout
+        Controls = p.Controls
+        Playing = p.Playing
+        Output = p.Output
+        Diagnostics = p.Diagnostics
+        Problems = p.Problems
+        GoTo = Some((match model.GoTo with Some(s, _, _) -> s + 1 | None -> 0), fst p.Caret, snd p.Caret)
+        Actions = p.Actions
+        Columns = p.Columns
+        Inputs = p.Inputs
+        Running = p.Running
+        ActionNote = p.ActionNote
+        ShowFigure = p.ShowFigure
+        Caret = p.Caret
+        Sources = p.Sources
+        Shown = p.Shown
+        Back = p.Back
+        SourceGoTo = None
+        Marks = [||]
+        Picking = None
+        Gallery = { model.Gallery with Viewing = None } }
+
+/// A script of the workspace read from its file, as it is when first opened beside the others.
+let fresh (workers: LazyWorkers) (path: string) (text: string) : Parked =
+    { Script = text
+      Path = Some path
+      Saved = text
+      History = History.empty
+      Workers = workers
+      Figures = [||]
+      Selected = -1
+      Picture = null
+      Readout = None
+      Controls = [||]
+      Playing = Set.empty
+      Output = ""
+      Diagnostics = [||]
+      Problems = [||]
+      Actions = [||]
+      Columns = [||]
+      Inputs = Map.empty
+      Running = false
+      ActionNote = ""
+      ShowFigure = None
+      Caret = (1, 1)
+      Sources = []
+      Shown = 0
+      Back = [] }
+
+/// The scripts open in the workspace in tab order, the front one among them.
+let openScripts (model: Model) : string list =
+    match model.Path with
+    | Some p when not (List.contains p model.Order) -> model.Order @ [ p ]
+    | _ -> model.Order
+
 /// The window's scaling, for pictures drawn as sharp as the pane draws.
 let private scalingOf (env: Env) =
     match TopLevel.GetTopLevel env.Host with
@@ -664,11 +805,17 @@ let private imageOf (env: Env) (model: Model) (id: int option) : (string * byte[
 
         Some(name, Gallery.render (scalingOf env) model.Picture.Extent model.Picture.Node)
 
-let private send (env: Env) (request: Request) : Cmd<Msg> =
+let private send (model: Model) (request: Request) : Cmd<Msg> =
+    let workers = model.Workers
     let go (r: Request) : Task<unit> =
-        task { do! env.Workers.SendAsync r }
+        task { do! workers.SendAsync r }
 
     Cmd.OfTask.attempt go request Failed
+
+/// The workers a change to the tables goes to: the front script's, and those of the others that
+/// are running now; one not running is given the tables as it starts.
+let private tablesTo (model: Model) =
+    model.Workers :: [ for p in model.Parked.Values do if p.Workers.Live then p.Workers ]
 
 /// The figure on screen, by the name the worker gave it, when it is one the actions can edit.
 let private editable (model: Model) =
@@ -753,6 +900,7 @@ let private writeProject (model: Model) =
             dir
             { settings with
                 Script = Path.GetFileName path
+                Open = openScripts model |> List.filter (fun p -> Path.GetDirectoryName p = dir) |> List.map Path.GetFileName |> Array.ofList
                 Marey = Project.mareyVersion
                 Split = model.Split
                 Bottom = model.Bottom
@@ -871,7 +1019,7 @@ let private scriptPath (model: Model) =
     | None, Some dir -> Path.Combine(dir, "untitled.fsx")
     | None, None -> Path.Combine(model.Draft, "untitled.fsx")
 
-let private toState (env: Env) (model: Model) (state: History.State) (schema: bool) : Model * Cmd<Msg> =
+let private toState (model: Model) (state: History.State) (schema: bool) : Model * Cmd<Msg> =
     let before = tablesOf model
     let next = withTables { model with Script = state.Script } state.Tables
 
@@ -895,8 +1043,9 @@ let private toState (env: Env) (model: Model) (state: History.State) (schema: bo
     Cmd.OfTask.either
         (fun () ->
             task {
-                for s in changed do
-                    do! env.Workers.SendAsync(Tables.request s.Table)
+                for w in tablesTo next do
+                    for s in changed do
+                        do! w.SendAsync(Tables.request s.Table)
             })
         ()
         (fun () -> Run)
@@ -1050,20 +1199,19 @@ let private aboutWindow (look: Palette.Look) =
     close.Click.Add(fun _ -> window.Close())
     window
 
-let private tableEdited (env: Env) (edits: Tambour.Data.TableEdit list) (model: Model) : Model * Cmd<Msg> =
+let private tableEdited (edits: Tambour.Data.TableEdit list) (model: Model) : Model * Cmd<Msg> =
     let tables = edits |> List.fold Tambour.Data.TableEdit.apply (tablesOf model)
     let schema = edits |> List.exists Tambour.Data.TableEdit.changesSchema
 
     toState
-        env
         { model with History = History.recordTables edits model.History; ActionNote = "" }
         { Script = model.Script; Tables = tables }
         schema
 
 /// A table added and shown. Its tab is chosen once the table is there: a tab asked for before it
 /// is drawn leaves the pane on the figure.
-let private addShown (env: Env) (table: Tambour.Data.Table) (model: Model) : Model * Cmd<Msg> =
-    let next, cmd = tableEdited env [ Tambour.Data.AddTable table ] model
+let private addShown (table: Tambour.Data.Table) (model: Model) : Model * Cmd<Msg> =
+    let next, cmd = tableEdited [ Tambour.Data.AddTable table ] model
 
     match next.Tables |> List.tryFindIndex (fun s -> s.Table.Name = table.Name) with
     | Some i -> { next with Tab = i + 1; Header = None }, cmd
@@ -1082,6 +1230,66 @@ let private openSource (model: Model) (file: string) (line: int) (column: int) (
 
 let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
     match msg with
+    | Activate path when model.Path = Some path -> { model with Tab = 0 }, Cmd.none
+    | Activate path ->
+        match model.Path with
+        | None -> model, Cmd.none
+        | Some front ->
+            let target =
+                match model.Parked.TryFind path with
+                | Some p -> Some p
+                | None when File.Exists path -> Some(fresh (env.NewWorkers()) path (File.ReadAllText path))
+                | None -> None
+
+            match target with
+            | None -> { model with Status = $"{Path.GetFileName path} is not there" }, Cmd.none
+            | Some p ->
+                let order = openScripts model
+                let order = if List.contains path order then order else order @ [ path ]
+                let next = unpark p { model with Order = order; Parked = model.Parked.Add(front, park model).Remove path; Tab = 0 }
+                // A script opened now runs, as opening a workspace runs its script.
+                next, (if Array.isEmpty p.Figures && not p.Running && p.Output = "" then Cmd.ofMsg Run else Cmd.none)
+    | CloseScript path when model.Path = Some path ->
+        // The one in front: the one before it, or after, comes to the front, and it then closes.
+        let order = openScripts model
+        let i = List.findIndex ((=) path) order
+
+        match List.tryItem (i - 1) order |> Option.orElse (List.tryItem (i + 1) order) with
+        | Some other -> model, Cmd.batch [ Cmd.ofMsg (Activate other); Cmd.ofMsg (CloseScript path) ]
+        | None -> model, Cmd.none
+    | CloseScript path ->
+        match model.Parked.TryFind path with
+        | Some p when p.Script <> p.Saved ->
+            { model with Status = $"{Path.GetFileName path} has changes not saved; save it first" }, Cmd.none
+        | parked ->
+            parked |> Option.iter (fun p -> (p.Workers :> IDisposable).Dispose())
+            { model with Parked = model.Parked.Remove path; Order = model.Order |> List.filter ((<>) path) }, Cmd.none
+    | FromWorkers(id, reply) when id = model.Workers.Id -> update env (Replied reply) model
+    | FromWorkers(id, reply) ->
+        match model.Parked |> Map.tryFindKey (fun _ p -> p.Workers.Id = id) with
+        | Some path -> update env (ForScript(path, Replied reply)) model
+        | None -> model, Cmd.none
+    | ForScript(path, inner) when model.Path = Some path -> update env inner model
+    | ForScript(path, inner) ->
+        match model.Parked.TryFind path with
+        | Some p ->
+            // Brought to the front for the message alone, and put aside again: what is the
+            // workspace's own (its tables, its figure list) keeps what the message did to it, and
+            // what is on screen stays as it was.
+            let front = park model
+            let after, cmd = update env inner (unpark p { model with Parked = model.Parked.Remove path })
+            let back = unpark front { after with Parked = after.Parked.Add(path, park after) }
+
+            { back with
+                GoTo = model.GoTo
+                SourceGoTo = model.SourceGoTo
+                Marks = model.Marks
+                Picking = model.Picking
+                Status = model.Status
+                Tab = model.Tab
+                Gallery = { after.Gallery with Viewing = model.Gallery.Viewing } },
+            Cmd.map (fun m -> ForScript(path, m)) cmd
+        | None -> model, Cmd.none
     | Edited(edit, text) ->
         { model with
             Script = text
@@ -1097,7 +1305,7 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             | Error why -> { model with ActionNote = $"not undone: {why}" }, Cmd.none
             | Ok() ->
                 let state = History.Entry.undo { Script = model.Script; Tables = tablesOf model } entry
-                let next, cmd = toState env { model with History = history; ActionNote = "undone" } state (History.Entry.changesSchema entry)
+                let next, cmd = toState { model with History = history; ActionNote = "undone" } state (History.Entry.changesSchema entry)
                 next, (if files.IsEmpty then cmd else Cmd.batch [ cmd; Cmd.ofMsg FilesChanged ])
         | None -> model, Cmd.none
     | Redo ->
@@ -1109,17 +1317,17 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             | Error why -> { model with ActionNote = $"not redone: {why}" }, Cmd.none
             | Ok() ->
                 let state = History.Entry.redo { Script = model.Script; Tables = tablesOf model } entry
-                let next, cmd = toState env { model with History = history; ActionNote = "redone" } state (History.Entry.changesSchema entry)
+                let next, cmd = toState { model with History = history; ActionNote = "redone" } state (History.Entry.changesSchema entry)
                 next, (if files.IsEmpty then cmd else Cmd.batch [ cmd; Cmd.ofMsg FilesChanged ])
         | None -> model, Cmd.none
     | Run ->
         { model with Running = true; Status = "running…"; Playing = Set.empty },
-        send env (Request.Evaluate { Text = model.Script; Path = scriptPath model })
+        send model (Request.Evaluate { Text = model.Script; Path = scriptPath model })
     // An export ends as a run does, with the worker doing it; its reply, if one comes, is let go.
     | Cancel when model.Exporting.IsSome ->
-        { model with Exporting = None; Status = "export cancelled" }, Cmd.OfTask.attempt env.Workers.CancelAsync () Failed
+        { model with Exporting = None; Status = "export cancelled" }, Cmd.OfTask.attempt model.Workers.CancelAsync () Failed
     | Cancel when model.Running ->
-        { model with Running = false; Status = "cancelled" }, Cmd.OfTask.attempt env.Workers.CancelAsync () Failed
+        { model with Running = false; Status = "cancelled" }, Cmd.OfTask.attempt model.Workers.CancelAsync () Failed
     // With nothing running, Escape leaves the full view.
     | Cancel when model.FullView -> { model with FullView = false }, Cmd.none
     | Cancel -> model, Cmd.none
@@ -1233,13 +1441,13 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
                     let data = Plotting.dataOf source.Table plotted.X plotted.Y (List.truncate 10_000 rows) |> List.collect (fun (x, y) -> [ x; y ]) |> Array.ofList
 
                     { model with Picking = None; Marked = Some(source.Table.Name, Set.ofList rows); ActionNote = note },
-                    (if data.Length > 0 then send env (Request.Place { Values = data; Clamp = false }) else Cmd.none)
+                    (if data.Length > 0 then send model (Request.Place { Values = data; Clamp = false }) else Cmd.none)
             | None -> model, Cmd.none
         | Reply.Placed located ->
             { model with Marks = Array.init (located.Values.Length / 2) (fun i -> Point(located.Values.[2 * i], located.Values.[2 * i + 1])) }, Cmd.none
     | Select index when index <> model.Selected && index >= 0 ->
         let next = { model with Selected = index; Playing = Set.empty; Actions = [||]; Gallery = { model.Gallery with Viewing = None } }
-        next, Cmd.batch [ send env (Request.Select index); loadActions env next ]
+        next, Cmd.batch [ send model (Request.Select index); loadActions env next ]
     | Select index when index >= 0 -> { model with Gallery = { model.Gallery with Viewing = None } }, Cmd.none
     | Select _ -> model, Cmd.none
     | Snapshotted entry -> { model with Gallery = Gallery.add entry model.Gallery }, Cmd.none
@@ -1327,13 +1535,13 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         let next = { model with MenuBar = not model.MenuBar }
         keepPanes next
         next, Cmd.none
-    | Input input -> model, send env (Request.Live input)
+    | Input input -> model, send model (Request.Live input)
     | SetControl(index, value) ->
         match Array.tryItem index model.Controls with
         | Some c when c.Value <> value ->
             let controls = Array.copy model.Controls
             controls.[index] <- { c with Value = value }
-            { model with Controls = controls }, send env (Request.Live { Kind = "set"; Args = [| float index; value |] })
+            { model with Controls = controls }, send model (Request.Live { Kind = "set"; Args = [| float index; value |] })
         | _ -> model, Cmd.none
     | TogglePlay index ->
         let playing = if model.Playing.Contains index then model.Playing.Remove index else model.Playing.Add index
@@ -1498,6 +1706,19 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
                 Settings = opened.Settings
                 Bundle = bundle
                 Files = (match opened.Project with Some dir -> Project.scripts dir |> Array.map (fun n -> Path.Combine(dir, n)) |> List.ofArray | None -> [])
+                // The scripts open when it was saved, in their order, those still there; the others
+                // are read when first chosen.
+                Order =
+                    match opened.Project, opened.Settings with
+                    | Some dir, Some settings ->
+                        let order =
+                            settings.Open
+                            |> Array.map (fun n -> Path.Combine(dir, n))
+                            |> Array.filter File.Exists
+                            |> List.ofArray
+
+                        if List.contains opened.Script order then order else order @ [ opened.Script ]
+                    | _ -> []
                 Split = (match opened.Settings with Some s when s.Split > 0.05 && s.Split < 0.95 -> s.Split | _ -> model.Split)
                 Bottom = (match opened.Settings with Some s when s.Bottom > 0.0 -> s.Bottom | _ -> model.Bottom)
                 Layouts =
@@ -1531,7 +1752,7 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
                 (fun () ->
                     task {
                         for t in tables do
-                            do! env.Workers.SendAsync(Tables.request t.Table)
+                            do! model.Workers.SendAsync(Tables.request t.Table)
                     })
                 ()
                 (fun () -> Run)
@@ -1554,6 +1775,19 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
                         model
 
                 File.WriteAllText(path, model.Script)
+
+                // The workspace's other scripts with changes are saved with it.
+                let model =
+                    { model with
+                        Parked =
+                            model.Parked
+                            |> Map.map (fun file p ->
+                                if p.Script <> p.Saved then
+                                    File.WriteAllText(file, p.Script)
+                                    { p with Saved = p.Script }
+                                else
+                                    p) }
+
                 let model = saveTables model
                 writeProject model
 
@@ -1646,11 +1880,11 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             Failed
     | ExportTo(path, format, width, height) when not (isNull model.Picture) ->
         { model with Exporting = Some path; Status = $"exporting {Path.GetFileName path}…" },
-        send env (Request.Export { Format = format; Width = width; Height = height; Skia = skiaOf model })
+        send model (Request.Export { Format = format; Width = width; Height = height; Skia = skiaOf model })
     | ExportTo _ -> { model with Status = "there is no figure to export" }, Cmd.none
     | Dismissed -> model, Cmd.none
     | SelectTab tab -> { model with Tab = tab; Header = None }, Cmd.none
-    | TableEdited edits -> tableEdited env edits model
+    | TableEdited edits -> tableEdited edits model
     | EditHeader(table, column) ->
         let header =
             model.Tables
@@ -1746,7 +1980,7 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
     | NewTable ->
         let blank = Tambour.Data.Values.blank "float" 10
         let t: Tambour.Data.Table = { Name = freshName model "table"; Columns = [ { Name = "x"; Unit = null; Values = blank; Uncertainty = None }; { Name = "y"; Unit = null; Values = blank; Uncertainty = None } ] }
-        addShown env t model
+        addShown t model
     | ChooseImport ->
         let pick () =
             task {
@@ -1763,7 +1997,7 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         | Error why -> { model with ActionNote = $"{Path.GetFileName path} did not import: {why}" }, Cmd.none
         | Ok t ->
             let named = { t with Name = freshName model (Tambour.Data.Prelude.identifier t.Name |> fun n -> n.Trim('`')) }
-            addShown env named model
+            addShown named model
     | RemoveTable name ->
         match model.Tables |> List.tryFind (fun s -> s.Table.Name = name) with
         | Some s -> { model with Tab = 0 }, Cmd.ofMsg (TableEdited [ Tambour.Data.RemoveTable s.Table ])
@@ -1802,7 +2036,6 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             else History.Group [ History.Tables [ edit ]; History.Script [ History.TextEdit.between model.Script script ] ]
 
         toState
-            env
             { model with
                 History = History.recordEntry entry model.History
                 ActionNote = $"renamed {name} to {next}"
@@ -1816,7 +2049,7 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         match model.Tables |> List.tryFind (fun s -> s.Table.Name = name) with
         | Some s ->
             let copy = { s.Table with Name = freshName model (name + "_copy") }
-            addShown env copy model
+            addShown copy model
         | None -> model, Cmd.none
     | RenameShownTable ->
         model, (match List.tryItem (model.Tab - 1) model.Tables with Some s -> Cmd.ofMsg (RenameTable s.Table.Name) | None -> Cmd.none)
@@ -1834,7 +2067,7 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         next, Cmd.none
     | CopyTable(Some t) ->
         let copy = { t with Name = freshName model t.Name }
-        let next, cmd = addShown env copy model
+        let next, cmd = addShown copy model
         { next with ActionNote = $"copied {t.Name} into this workspace" }, cmd
     | TableSelected(table, columns) -> { model with TableSelection = Some(table, columns) }, Cmd.none
     | PlotSelected ->
@@ -1863,7 +2096,7 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             if area.Width = 0.0 && area.Height = 0.0 then [| area.X; area.Y |]
             else [| area.X; area.Y; area.Right; area.Bottom |]
 
-        { model with Picking = Some(plotted, area) }, send env (Request.Pick { Values = points; Clamp = points.Length > 2 })
+        { model with Picking = Some(plotted, area) }, send model (Request.Pick { Values = points; Clamp = points.Length > 2 })
     | ChooseTheme theme ->
         App.Choose theme
         { model with Theme = theme }, Cmd.none
@@ -2073,6 +2306,15 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
                 { model with ActionNote = $"exported to {target}{left}" }, Cmd.none
             with e ->
                 { model with ActionNote = $"not exported: {e.Message}" }, Cmd.none
+    // A script of this workspace opens beside its others, not in a window tab of its own.
+    | OpenTab path when
+        model.Path.IsSome
+        && path.EndsWith(".fsx", StringComparison.OrdinalIgnoreCase)
+        && (match model.Project with
+            | Some dir -> String.Equals(Path.GetDirectoryName(Path.GetFullPath path), dir, StringComparison.Ordinal)
+            | None -> false)
+        ->
+        update env (Activate(Path.GetFullPath path)) model
     | OpenTab path ->
         env.Tabs.Open path
         model, Cmd.none
@@ -3084,6 +3326,9 @@ let private icons =
 let unsaved (model: Model) : string list =
     [ if model.Script <> model.Saved then scriptName model
 
+      for p in model.Parked.Values do
+          if p.Script <> p.Saved then p.Path |> Option.map Path.GetFileName |> Option.defaultValue "untitled"
+
       for s in model.Tables do
           match model.SavedTables.TryFind s.Table.Name with
           | Some t when obj.ReferenceEquals(t, s.Table) -> ()
@@ -3563,8 +3808,39 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
     let tableGlyph = "M2.5,3 H13.5 V13 H2.5 Z M2.5,6.5 H13.5 M6.5,6.5 V13"
 
     let sourcesHeader =
+        // The workspace's open scripts, each a tab, a dot after one with changes not saved; then
+        // the sources go to definition opened.
+        let scriptTab (path: string) : IView =
+            let front = model.Path = Some path
+            let changed =
+                if front then model.Script <> model.Saved
+                else model.Parked.TryFind path |> Option.exists (fun p -> p.Script <> p.Saved)
+
+            Panel.create [
+                ToolTip.tip path
+                Panel.contextMenu (
+                    ContextMenu.create [
+                        ContextMenu.viewItems [
+                            MenuItem.create [ MenuItem.header "_Close"; MenuItem.isEnabled ((openScripts model).Length > 1); MenuItem.onClick ((fun _ -> dispatch (CloseScript path)), SubPatchOptions.Always) ]
+                        ]
+                    ]
+                )
+                Panel.children [
+                    paneTab
+                        (Path.GetFileName path + (if changed then " •" else ""))
+                        None
+                        None
+                        (front && model.Shown = 0)
+                        (fun () -> dispatch (if front then ShowSource 0 else Activate path))
+                ]
+            ]
+
         paneHeader
-            [ paneTab (scriptName model) None None (model.Shown = 0) (fun () -> dispatch (ShowSource 0))
+            [ match openScripts model with
+              | [] -> paneTab (scriptName model) None None (model.Shown = 0) (fun () -> dispatch (ShowSource 0))
+              | scripts ->
+                  for p in scripts do
+                      scriptTab p
               for i, o in List.indexed model.Sources do
                   Panel.create [
                       ToolTip.tip o.Tip
@@ -3574,7 +3850,12 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
             [ if not model.Back.IsEmpty then
                   paneAction "M9.5,4 L5.5,8 L9.5,12" (tipOf "Go back" "Go _back") false (fun () -> dispatch GoBack)
               if model.Shown > 0 then
-                  paneAction "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5" "Close this source" false (fun () -> dispatch (CloseSource model.Shown)) ]
+                  paneAction "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5" "Close this source" false (fun () -> dispatch (CloseSource model.Shown))
+              else
+                  match model.Path with
+                  | Some front when (openScripts model).Length > 1 ->
+                      paneAction "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5" "Close this script" false (fun () -> dispatch (CloseScript front))
+                  | _ -> () ]
 
     let bottomHeader =
         paneHeader
@@ -4420,15 +4701,17 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
 
 /// The worker's replies, the keys, the clock of a playing time control, the script's file on
 /// disk, and the window's title.
-let private subscriptions (env: Env) (host: Control) (titled: string -> unit) (expose: (Msg -> unit) -> unit) (model: Model) : Sub<Msg> =
-    let replies (dispatch: Msg -> unit) : IDisposable =
+let private subscriptions (host: Control) (titled: string -> unit) (expose: (Msg -> unit) -> unit) (model: Model) : Sub<Msg> =
+    // Each open script's workers, read for as long as the script is open: what they say goes to
+    // their script, in front or not.
+    let replies (workers: LazyWorkers) (dispatch: Msg -> unit) : IDisposable =
         let cts = new CancellationTokenSource()
 
         task {
             try
                 while true do
-                    let! reply = env.Workers.Replies.ReadAsync(cts.Token).AsTask()
-                    dispatch (Replied reply)
+                    let! reply = workers.Replies.ReadAsync(cts.Token).AsTask()
+                    dispatch (FromWorkers(workers.Id, reply))
             with _ ->
                 ()
         }
@@ -4603,7 +4886,9 @@ let private subscriptions (env: Env) (host: Control) (titled: string -> unit) (e
         expose dispatch
         { new IDisposable with member _.Dispose() = () }
 
-    [ [ "replies" ], replies
+    [ [ "replies"; string model.Workers.Id ], replies model.Workers
+      for p in model.Parked.Values do
+          [ "replies"; string p.Workers.Id ], replies p.Workers
       [ "preferences" ], (fun dispatch -> Preferences.Live.Changed.Subscribe(fun _ -> dispatch PreferencesChanged))
       // Made again when what can be taken changes, as the keys read it.
       [ "keys"; commands |> List.map (fun c -> if c.Enabled model then "1" else "0") |> String.concat "" ], keys
@@ -4820,16 +5105,24 @@ type Workspace(script: string, path: string option, language: LanguageService, t
     let updated = Event<Msg>()
     let mutable latest: Model = Unchecked.defaultof<_>
 
-    // Started when first asked; given the workspace's tables each time they start.
-    let workers =
+    // A script's workers: started when first asked; given the workspace's tables each time they
+    // start. Every script open in the workspace has its own.
+    let newWorkers () =
         new LazyWorkers(
             Command.ofThisApp (),
             { References = [||]; Prelude = prelude; Skia = { Dpi = float Marey.Space.screenDpi; FontFiles = [||] } },
             fun () -> [ for s in latest.Tables -> Tables.request s.Table ]
         )
 
+    let first = newWorkers ()
+
+    /// Every open script's workers, the front one's first.
+    let allWorkers () =
+        if obj.ReferenceEquals(latest, null) then [ first ]
+        else latest.Workers :: [ for p in latest.Parked.Values -> p.Workers ]
+
     let env =
-        { Workers = workers
+        { NewWorkers = newWorkers
           Language = language
           Host = this
           Tabs = forwarded }
@@ -4842,8 +5135,17 @@ type Workspace(script: string, path: string option, language: LanguageService, t
         new Timer(
             TimerCallback(fun _ ->
                 ui.Post(fun () ->
-                    if workers.Live && not this.IsEffectivelyVisible && not latest.Running && workers.Idle > Workspace.IdleLimit then
-                        workers.Drop())),
+                    // The front script's while the tab is in the background; another script's
+                    // whenever it is idle, as no one is looking at it.
+                    if not (obj.ReferenceEquals(latest, null)) then
+                        let front = latest.Workers
+
+                        if front.Live && not this.IsEffectivelyVisible && not latest.Running && front.Idle > Workspace.IdleLimit then
+                            front.Drop()
+
+                        for p in latest.Parked.Values do
+                            if p.Workers.Live && not p.Running && p.Workers.Idle > Workspace.IdleLimit then
+                                p.Workers.Drop())),
             null,
             (Workspace.IdleCheck: TimeSpan),
             (Workspace.IdleCheck: TimeSpan)
@@ -4856,7 +5158,7 @@ type Workspace(script: string, path: string option, language: LanguageService, t
 
     do
         let init () =
-            let model, cmd = init script ()
+            let model, cmd = init first script ()
             latest <- model
             model, (match path with Some p -> Cmd.batch [ cmd; Cmd.ofMsg (OpenPath p) ] | None -> cmd)
 
@@ -4868,7 +5170,7 @@ type Workspace(script: string, path: string option, language: LanguageService, t
 
         Program.mkProgram init step (view env)
         |> Program.withHost this
-        |> Program.withSubscription (subscriptions env this titled (fun d -> dispatch <- d))
+        |> Program.withSubscription (subscriptions this titled (fun d -> dispatch <- d))
         |> Program.withTermination (function Ended -> true | _ -> false) ignore
         // Messages from other threads (a task's result, a file watcher) go to the dispatcher the
         // workspace was made on. Avalonia's own sync dispatch reads `Dispatcher.UIThread` on the
@@ -4888,10 +5190,10 @@ type Workspace(script: string, path: string option, language: LanguageService, t
     static member val IdleCheck = TimeSpan.FromSeconds 30.0 with get, set
 
     /// The workers' start, for whoever waits on it: nothing to wait for before they are asked.
-    member _.Started = workers.Started
+    member _.Started = (if obj.ReferenceEquals(latest, null) then first else latest.Workers).Started
 
-    /// Whether the workspace has workers now.
-    member _.HasWorkers = workers.Live
+    /// Whether the workspace has workers now, for any of its scripts.
+    member _.HasWorkers = allWorkers () |> List.exists (fun w -> w.Live)
 
     /// The script's name, marked while anything is unsaved, as the window's title shows it.
     member _.Title = title
@@ -4961,7 +5263,8 @@ type Workspace(script: string, path: string option, language: LanguageService, t
         member _.Dispose() =
             dispatch Ended
             idle.Dispose()
-            (workers :> IDisposable).Dispose()
+            for w in allWorkers () do
+                (w :> IDisposable).Dispose()
             // Written back if its settings changed since, and its cache removed.
             latest.Bundle |> Option.iter (fun file -> try Bundle.close file with _ -> ())
 
