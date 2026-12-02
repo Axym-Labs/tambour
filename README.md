@@ -12,7 +12,7 @@ source, and the source runs unchanged in plain `dotnet fsi`.
 
 ## Status
 
-0.2.0 is the current release, on Marey 1.0.0-rc.3, for Linux and Windows. It needs no .NET
+0.3.0 is the current release, on Marey 1.1.0, for Linux and Windows. It needs no .NET
 installed, and its packages are on the Releases page.
 
 ## What it does
@@ -55,8 +55,10 @@ with its menu and keys, and does it on Enter. Tambour's own
 keymap (F5 runs, Ctrl+W closes, F2, F12, Ctrl+.) is one choice away in Preferences → Keyboard
 shortcuts, with PyCharm's free keys as second keys in it.
 
-**GUI actions** (title, labels, log axis, domain, theme, legend, colour, facet, fit, a layer)
-edit the script rather than the figure. An action, a fix and typed text share one history, so
+**GUI actions** (title, labels, a log, logit or asinh y axis, time on the x axis, domain, theme,
+legend, colour, the colour axis's log and colorbar, facet, fit, a layer, rasterised layers)
+edit the script rather than the figure. They are in the row above the figure, its ⋯ menu, the
+Figure menu and Find action. An action, a fix and typed text share one history, so
 Ctrl+Z takes back each in turn.
 
 **Tables.** A table is a grid of typed columns, each with a name and a unit, imported from CSV or
