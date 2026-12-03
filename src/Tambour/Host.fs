@@ -247,6 +247,9 @@ type Workers(command: Command, init: Init, heapLimit: int64) =
     /// The worker on duty lacks the figure on screen, and gets it on the next request for it.
     let mutable stale = false
     let mutable recycleDue = false
+    /// The run reported last was one made again: its pictures for the figure list are let go,
+    /// as they are of a run the list has already.
+    let mutable restoring = false
 
     /// Starts a worker, on the thread pool: not on the thread that asked, whose dispatcher may be
     /// gone before the worker is ready (a window closed at once, a test over), leaving it running
@@ -306,18 +309,24 @@ type Workers(command: Command, init: Init, heapLimit: int64) =
                         lock gate (fun () ->
                             match current with
                             | Some(c, ready) when obj.ReferenceEquals(c, w) ->
-                                let held =
+                                let held, reply =
                                     match reply with
-                                    | Reply.Output _ -> runs.Count > 0 && snd (runs.Peek())
+                                    | Reply.Output _ -> runs.Count > 0 && snd (runs.Peek()), reply
                                     | Reply.Evaluated e ->
-                                        if runs.Count > 0 then
-                                            let ran, _ = runs.Dequeue()
-                                            if e.Ok then lastGood <- Some ran
+                                        let again =
+                                            if runs.Count > 0 then
+                                                let ran, again = runs.Dequeue()
+                                                if e.Ok then lastGood <- Some ran
+                                                again
+                                            else
+                                                false
 
+                                        restoring <- again
                                         selected <- e.Selected
                                         if e.Heap > ready.Heap + heapLimit then recycleDue <- true
-                                        false
-                                    | _ -> false
+                                        false, Reply.Evaluated { e with Restored = again }
+                                    | Reply.Snapshot _ -> restoring, reply
+                                    | _ -> false, reply
 
                                 if not held then replies.Writer.TryWrite reply |> ignore
                                 if recycleDue && runs.Count = 0 then recycle ()
@@ -346,6 +355,7 @@ type Workers(command: Command, init: Init, heapLimit: int64) =
 
         current <- None
         runs.Clear()
+        restoring <- false
         recycleDue <- false
         stale <- not replay && lastGood.IsSome
 
