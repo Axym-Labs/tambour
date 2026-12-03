@@ -75,6 +75,32 @@ let private frameOf (s: Shown) (bytes: byte[]) : Frame =
 /// anchored against that one, and the scene carries that measurer's metrics.
 let private measurer = TextMeasure.approx
 
+/// A one-panel figure held to a box or equal aspect, laid out no taller than it needs, so a pane
+/// taller than the plot's shape leaves its surround below the figure rather than white bands above
+/// and below the plot. The height the gutters take is read from a second layout whose plot is
+/// held by the height, and added to the plot's own; a figure with no aspect needs the whole
+/// height and is left as it is.
+let private fitted (live: Live) (state: LiveState) : LiveState =
+    let plotHeight (s: LiveState) =
+        match Live.panels live s with
+        | [| v |] -> Some(float (v.Plot.Y1 - v.Plot.Y0))
+        | _ -> None
+
+    let width = float state.Size.Width
+    let height = float state.Size.Height
+
+    match plotHeight state with
+    | Some plot when plot > 0.0 && plot < height ->
+        let probe = Live.step live state (Resize(width, plot))
+
+        match plotHeight probe with
+        | Some held when held > 0.0 && held < plot - 0.5 ->
+            let needed = Math.Ceiling(plot + float probe.Size.Height - held)
+
+            if needed < height - 1.0 then Live.step live state (Resize(width, needed)) else state
+        | _ -> state
+    | _ -> state
+
 let private controlsOf (index: int) (live: Live) (state: LiveState) : ControlsState =
     let info (spec: ControlSpec) (value: float) =
         let blank =
@@ -136,7 +162,7 @@ type private Worker(send: Reply -> unit, flush: unit -> unit) =
 
     /// A figure laid out at the current size: its first state and its scene.
     let layOutAt (at: Extent<px>) (index: int) (found: Evaluation.Found) =
-        let state = Live.initAt at found.Live
+        let state = Live.initAt at found.Live |> fitted found.Live
         { Index = index
           Live = found.Live
           State = state
@@ -265,9 +291,16 @@ type private Worker(send: Reply -> unit, flush: unit -> unit) =
         match shown, LiveMsg.parse m.Kind (payload m.Args) with
         | Some s, Some msg ->
             let before = s.State
-            let after = Live.step s.Live before msg
+            let after =
+                match msg with
+                | Resize _ ->
+                    // The pane's size is kept for the next figure; this one may draw shorter.
+                    let stepped = Live.step s.Live before msg
+                    size <- stepped.Size
+                    fitted s.Live stepped
+                | _ -> Live.step s.Live before msg
+
             s.State <- after
-            size <- after.Size
 
             if not (Live.drawsAlike before after) then
                 let node = Live.scene s.Live after
