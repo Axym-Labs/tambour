@@ -138,8 +138,22 @@ type FigurePane() as this =
     /// The window's scaling the image was drawn at.
     let mutable imageScale = 1.0
     let mutable scalingWatch: IDisposable = null
-    /// Made when a picture first needs it: a GL context of its own, on a thread of its own.
-    let gpu = lazy (try Ok(new Marey.GpuRenderer(instancedMarkers = true)) with e -> Error e.Message)
+    /// Made when a picture first needs it: a GL context of its own, on a thread of its own. Given
+    /// back when the pane leaves its window, and made again if it is shown again.
+    let newGpu () = lazy (try Ok(new Marey.GpuRenderer(instancedMarkers = true)) with e -> Error e.Message)
+    let mutable gpu = newGpu ()
+
+    let releaseGpu () =
+        if not (isNull image) then
+            image.Dispose()
+            image <- null
+
+        if gpu.IsValueCreated then
+            match gpu.Value with
+            | Ok r -> (r :> IDisposable).Dispose()
+            | Error _ -> ()
+
+            gpu <- newGpu ()
     let mutable capture: (SKBitmap -> unit) option = None
 
     // The pointer: where a drag began, the band it covers, the last point of a pan.
@@ -188,7 +202,7 @@ type FigurePane() as this =
     /// Draws the image again when the window's scaling is no longer the one it was drawn at: the
     /// pane shown before the window had one, or the window moved to a screen of another scale.
     let rescale () =
-        if not (isNull picture) && picture.Path = Gpu && scaling () <> imageScale then
+        if not (isNull picture) && picture.Path = Gpu && (isNull image || scaling () <> imageScale) then
             renderImage ()
             this.InvalidateVisual()
 
@@ -384,6 +398,10 @@ type FigurePane() as this =
             scalingWatch.Dispose()
             scalingWatch <- null
 
+        // Out of its window, as when the figure moves into a window of its own and back: the
+        // GL context and its thread go with it rather than wait for a pane no one disposes.
+        releaseGpu ()
+
     override _.OnPointerExited(e) =
         base.OnPointerExited e
 
@@ -392,12 +410,5 @@ type FigurePane() as this =
 
     interface IDisposable with
         member _.Dispose() =
-            if not (isNull image) then
-                image.Dispose()
-
-            if gpu.IsValueCreated then
-                match gpu.Value with
-                | Ok r -> (r :> IDisposable).Dispose()
-                | Error _ -> ()
-
+            releaseGpu ()
             (measurer :> IDisposable).Dispose()
