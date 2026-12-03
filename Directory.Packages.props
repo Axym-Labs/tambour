@@ -1,11 +1,13 @@
 <Project>
 
-  <!-- Every package at one exact version, from nuget.org. MareyCommit is the commit the Marey
-       release was built from; CI checks the GUI actions against its examples there. -->
+  <!-- Every package at one exact version, from nuget.org but Marey's. MareyCommit is the commit
+       the Marey build was made from; CI checks the GUI actions against its examples there. Marey
+       is a dev build of its main until the next release, packed by tools/marey-feed.sh into the
+       local feed nuget.config names. -->
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
-    <MareyVersion>1.1.0</MareyVersion>
-    <MareyCommit>c9ca44bc362780652a083056fe357d3098ae3960</MareyCommit>
+    <MareyVersion>1.2.0-dev.439</MareyVersion>
+    <MareyCommit>8ec45ff2a63d48dd4ae0313c815573f83119d9d6</MareyCommit>
     <FSharpCoreVersion>10.1.202</FSharpCoreVersion>
     <AvaloniaVersion>12.1.4</AvaloniaVersion>
   </PropertyGroup>
