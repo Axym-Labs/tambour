@@ -164,6 +164,18 @@ type FigurePane() as this =
 
     let send kind (args: float[]) = input.Trigger { Kind = kind; Args = args }
 
+    /// Where the picture's corner stands in the pane: centred in a pane larger than it, as a
+    /// figure held to its aspect is laid out no taller than it needs.
+    let offset () =
+        match picture with
+        | null -> Avalonia.Vector(0.0, 0.0)
+        | p ->
+            let size = this.Bounds.Size
+            Avalonia.Vector(max 0.0 ((size.Width - float p.Extent.Width) / 2.0), max 0.0 ((size.Height - float p.Extent.Height) / 2.0))
+
+    /// A pointer's position in the figure's px, where the worker, the band and the marks read it.
+    let inFigure (p: Point) = p - offset ()
+
     let scaling () =
         match TopLevel.GetTopLevel this with
         | null -> 1.0
@@ -293,6 +305,8 @@ type FigurePane() as this =
         | null -> ()
         | p ->
             let figure = Rect(0.0, 0.0, float p.Extent.Width, float p.Extent.Height)
+            // The figure, the band, the marks and the readout in the figure's px, centred.
+            let centred = dc.PushTransform(Matrix.CreateTranslation(offset ()))
 
             // Set on the render thread by the painter, read there by the frame's last operation.
             let failure = ref None
@@ -327,6 +341,7 @@ type FigurePane() as this =
                 dc.DrawText(text, Point(box.X + 4.0, box.Y + 2.0))
             | _ -> ()
 
+            centred.Dispose()
             let deliver = capture
             capture <- None
             dc.Custom(new FrameEndOp(bounds, painted.Trigger, (fun () -> presented.Trigger p), deliver, failure))
@@ -334,24 +349,25 @@ type FigurePane() as this =
     override _.OnPointerPressed(e) =
         base.OnPointerPressed e
         let point = e.GetCurrentPoint this
+        let at = inFigure point.Position
 
         if point.Properties.IsLeftButtonPressed then
             if e.KeyModifiers.HasFlag KeyModifiers.Control then
-                picked.Trigger(Rect(point.Position, Size(0.0, 0.0)))
+                picked.Trigger(Rect(at, Size(0.0, 0.0)))
             elif e.ClickCount = 2 then
                 pressed <- None
                 band <- None
                 send "reset" [||]
             else
                 picking <- e.KeyModifiers.HasFlag KeyModifiers.Alt
-                pressed <- Some point.Position
-                last <- point.Position
+                pressed <- Some at
+                last <- at
                 panning <- e.KeyModifiers.HasFlag KeyModifiers.Shift
                 e.Pointer.Capture this |> ignore
 
     override _.OnPointerMoved(e) =
         base.OnPointerMoved e
-        let p = e.GetPosition this
+        let p = inFigure (e.GetPosition this)
 
         match pressed with
         | Some _ when panning ->
@@ -364,7 +380,7 @@ type FigurePane() as this =
 
     override _.OnPointerReleased(e) =
         base.OnPointerReleased e
-        let p = e.GetPosition this
+        let p = inFigure (e.GetPosition this)
 
         match pressed with
         | Some start when picking -> picked.Trigger(Rect(start, p).Normalize())

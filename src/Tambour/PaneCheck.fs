@@ -202,6 +202,24 @@ let private check (asked: float option) (pane: FigurePane) (window: Controls.Win
 
             say $"""{(if held then "holds" else "FAILS")}  {label}, {path}, scaling {scaling}, canvas {backend}: away from an edge at most {c.WorstAwayFromEdge}/255 (limit 4; {c.AwayOver4} pixels over), mean {c.Mean:F3}/255 (limit 0.5), largest {c.Worst}/255"""
 
+        // A picture shorter than the pane, as a figure held to its aspect is laid out, is drawn
+        // in the pane's middle: the band it covers there is what the export draws.
+        let short = Chart.size 800.0 300.0
+        let node = Chart.toScene short (SelfCheck.figure ())
+        let! _ = presentedOnce (Picture(node, short, 0)) false
+        let! shown = presentedOnce (Picture(node, short, 0)) true
+        use shown = shown.Value
+        use expected = reference scaling short node
+        use band = new SKBitmap()
+        let top = (shown.Height - expected.Height) / 2
+
+        let centred =
+            shown.ExtractSubset(band, SKRectI(0, top, expected.Width, top + expected.Height))
+            && (let c = compare band expected in holds c)
+
+        ok <- ok && centred
+        say $"""{(if centred then "holds" else "FAILS")}  a picture 300 px tall in a 500 px pane, drawn in its middle, scaling {scaling}"""
+
         // A driver drawing on the CPU, as a CI runner's, is timed against no GPU's limit.
         let software =
             pane.GpuRenderer
