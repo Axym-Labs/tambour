@@ -430,3 +430,70 @@ let ``a call on a table's columns is found on the script's line, and fixed`` (lo
     let after = service.Value.Check { Id = 2; Text = fixedScript; Path = path }
     Assert.True(after.Diagnostics |> Array.forall (fun d -> d.Severity <> "error"), $"%A{after.Diagnostics}")
     Assert.Empty after.Findings
+
+/// A script edited about the caret since its last check is completed from that check, without a
+/// check of its own, to the list a check gives: a line typed in, a line put in. Not where it has
+/// changed elsewhere too, after an expression's dot, or for another script.
+[<Fact>]
+let ``completion after an edit about the caret comes from the last check`` () =
+    let dir = (Directory.CreateTempSubdirectory "tambour-recent").FullName
+    let path = Path.Combine(dir, "recent.fsx")
+    let script = "let samples = [| 1.0; 2.0 |]\nlet total = Array.sum samples\n\nlet later = 3\n"
+    service.Value.Check { Id = 1; Text = script; Path = path } |> ignore
+
+    let at (text: string) (path: string) (marker: string) : At =
+        let line, column = find text marker marker.Length
+        { Id = 2; Text = text; Path = path; Line = line; Column = column }
+
+    let names (c: Completions) = c.Items |> Array.map (fun i -> i.Name) |> Set.ofArray
+    let typed = script.Replace("\n\nlet later", "\nlet mean = sam\nlet later")
+    let quick = service.Value.TryComplete(at typed path "= sam")
+    Assert.True(quick.IsSome, "a line typed in")
+    Assert.Contains("samples", names quick.Value)
+    // The same text as another script, checked for its list; the name the line itself makes is
+    // offered from the line, as the check had not seen it.
+    let checkedList = service.Value.Complete(at typed (Path.Combine(dir, "other.fsx")) "= sam")
+    Assert.Equal<Set<string>>(names checkedList, names quick.Value)
+
+    let putIn = script.Replace("\n\nlet later", "\n\nlet mean = sam\nlet later")
+    Assert.True((service.Value.TryComplete(at putIn path "= sam")).IsSome, "a line put in")
+    let elsewhere = typed.Replace("[| 1.0; 2.0 |]", "[| 1.0; 3.0 |]")
+    Assert.True((service.Value.TryComplete(at elsewhere path "= sam")).IsNone, "changed elsewhere too")
+    let dotted = script.Replace("\n\nlet later", "\nlet n = (Array.rev samples).\nlet later")
+    Assert.True((service.Value.TryComplete(at dotted path "samples).")).IsNone, "an expression's dot")
+    Assert.True((service.Value.TryComplete(at typed (Path.Combine(dir, "third.fsx")) "= sam")).IsNone, "another script")
+
+/// The lines that differ between two texts are about a line when they hold it and are at most two
+/// on either side.
+[<Fact>]
+let ``an edit is about a line when the lines it changed hold it`` () =
+    let lines (s: string) = s.Split '\n'
+    let earlier = lines "a\nb\nc\nd"
+    Assert.True(Analysis.nearby earlier (lines "a\nb\nc\nd") 3)
+    Assert.True(Analysis.nearby earlier (lines "a\nbx\nc\nd") 1)
+    Assert.False(Analysis.nearby earlier (lines "a\nbx\nc\nd") 2)
+    Assert.True(Analysis.nearby earlier (lines "a\nb\nnew\nc\nd") 2)
+    Assert.True(Analysis.nearby earlier (lines "a\nb1\nb2\nc\nd") 2)
+    Assert.True(Analysis.nearby earlier (lines "a\nbc\nd") 1)
+    Assert.False(Analysis.nearby earlier (lines "ax\nb\nc\ndx") 0)
+    Assert.False(Analysis.nearby earlier (lines "a\n1\n2\n3\nd") 2)
+
+/// The names lines edited since a check make are put beside those it found; a qualifier one of
+/// them may have made, or an `open` among them, sends the completion to a check of its own.
+[<Fact>]
+let ``what the lines edited since a check make is not taken from it`` () =
+    let lines (s: string) = s.Split '\n'
+    let earlier = lines "let a = 1\nlet b = 2\n"
+    // `let foo = 1`, then `fo` on the next line, typed before a check: foo is offered.
+    let now = lines "let a = 1\nlet foo = 1\nfo\nlet b = 2\n"
+    Assert.Equal<string list>([ "foo" ], (Analysis.unseen earlier now 2 2 []).Value)
+    // Strings and comments are not code, and what follows a dot is a member.
+    let said = lines "let a = 1\nlet s = \"said so\" // noted\nxs.Length + fo\nlet b = 2\n"
+    Assert.Equal<string list>([ "s"; "xs" ], (Analysis.unseen earlier said 2 14 []).Value)
+    // A lambda's parameter, its dot typed before a check: the check's `r` may be another one.
+    let lambda = lines "let a = 1\nrows |> Array.map (fun r -> r.\nlet b = 2\n"
+    Assert.True((Analysis.unseen earlier lambda 1 30 [ "r" ]).IsNone)
+    // A name made before the edit, its dot typed since: the check's name is the one.
+    let dotted = lines "let a = 1\na.\nlet b = 2\n"
+    Assert.Equal<string list>([], (Analysis.unseen earlier dotted 1 2 [ "a" ]).Value)
+    Assert.True((Analysis.unseen earlier (lines "let a = 1\nopen System.IO\nPa\nlet b = 2\n") 2 2 []).IsNone)

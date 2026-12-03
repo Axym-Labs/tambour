@@ -233,7 +233,11 @@ let private docOf (doc: FSharpXmlDoc) =
         members.TryFind signature |> Option.map readable |> Option.defaultValue ""
     | FSharpXmlDoc.None -> ""
 
-let private glyphOf (glyph: FSharpGlyph) = string glyph
+let private glyphNames = Collections.Concurrent.ConcurrentDictionary<FSharpGlyph, string>()
+
+/// Once for each glyph: `string` of a union case goes through reflection, slow enough over the
+/// thousand entries of a list for its owner to wait on it.
+let private glyphOf (glyph: FSharpGlyph) = glyphNames.GetOrAdd(glyph, fun g -> string g)
 
 /// The assemblies this app supplies a script: FSharp.Core and Marey from its directory, and the
 /// table binder a project's prelude reads its tables with.
@@ -404,6 +408,104 @@ let loadsTables (path: string) (script: string) =
     && Path.GetFileName path <> Tambour.Data.Prelude.FileName
     && not (Tambour.Data.Prelude.loaded script)
 
+/// The last check of a script: what was checked, as the checker saw it, and what it found.
+type private Recent =
+    { /// The path the script was asked about, empty for none.
+      Key: string
+      /// The text checked, the prelude's lines before the script, cut into its lines.
+      Lines: string[]
+      /// The file the checker was told the text is.
+      File: string
+      Parsing: FSharpParsingOptions
+      Parse: FSharpParseFileResults
+      Results: FSharpCheckFileResults }
+
+/// Whether a completion's qualifier, if it has one, is a name and not an expression: `a.b.` and not
+/// `(f x).` or `xs.[0].`. A name is looked up in the scope a check left; an expression needs the
+/// text it is in checked.
+let namedQualifier (lineText: string) (partial: PartialLongName) =
+    match partial.LastDotPos with
+    | None -> true
+    | Some dot ->
+        let c = if dot > 0 && dot <= lineText.Length then lineText.[dot - 1] else ' '
+        Char.IsLetterOrDigit c || c = '_' || c = '\''
+
+/// Where a text, as lines, differs from an earlier one: the lines the two have the same before,
+/// then how many lines differ in the text, and how many in the earlier one.
+let edited (earlier: string[]) (now: string[]) =
+    let same (a: string) (b: string) = String.Equals(a, b, StringComparison.Ordinal)
+    let n, m = now.Length, earlier.Length
+    let mutable before = 0
+
+    while before < n && before < m && same now.[before] earlier.[before] do
+        before <- before + 1
+
+    let mutable after = 0
+
+    while after < n - before && after < m - before && same now.[n - 1 - after] earlier.[m - 1 - after] do
+        after <- after + 1
+
+    before, n - before - after, m - before - after
+
+/// Whether a text, as lines, differs from an earlier one only about a line of it (from 0): the
+/// lines that differ, the line among them, at most two of them on either side. One line edited,
+/// a line broken in two or two joined, a line put in or taken out.
+let nearby (earlier: string[]) (now: string[]) (line: int) =
+    let before, changedNow, changedEarlier = edited earlier now
+    (changedNow = 0 && changedEarlier = 0) || (changedNow <= 2 && changedEarlier <= 2 && line >= before && line < before + changedNow)
+
+/// A line's code, roughly: its strings and its line comment blanked out.
+let private codeOf (line: string) =
+    Text.RegularExpressions.Regex.Replace(line, "\"(?:[^\"\\\\]|\\\\.)*\"|//.*$", fun m -> String(' ', m.Length))
+
+/// The names a line's code uses that do not follow a dot: a member's are not names in scope.
+let private namesIn = Text.RegularExpressions.Regex(@"(?<![\w'.])[A-Za-z_][\w']*")
+let private keywords = set FSharpKeywords.KeywordNames
+
+/// What a check of lines `earlier` says of the completion at `column` of line `line` (from 0) of
+/// lines `now`, where they differ only about it: nothing, where those lines open something, or
+/// make the name a qualifier begins with, so that it may now mean another thing than the check
+/// knew; else the names those lines use that the check may not have seen, but for the one being
+/// typed, to put beside the names in scope it found.
+let unseen (earlier: string[]) (now: string[]) (line: int) (column: int) (qualifier: string list) : string list option =
+    let before, changedNow, changedEarlier = edited earlier now
+    let codeNow = now.[before .. before + changedNow - 1] |> Array.map codeOf
+    let codeEarlier = earlier.[before .. before + changedEarlier - 1] |> Array.map codeOf
+
+    let directive (l: string) =
+        let l = l.TrimStart()
+        l.StartsWith "#" || l.StartsWith "open "
+
+    if Array.exists directive codeNow || Array.exists directive codeEarlier then
+        None
+    else
+        // The name being typed and the qualifier before it, `a.b.c` from where `a` begins.
+        let typing =
+            if line >= before && line < before + changedNow then
+                let l = codeNow.[line - before]
+                let mutable s = min column l.Length
+
+                while s > 0 && (Char.IsLetterOrDigit l.[s - 1] || l.[s - 1] = '_' || l.[s - 1] = '\'' || l.[s - 1] = '.') do
+                    s <- s - 1
+
+                s
+            else
+                -1
+
+        let used =
+            codeNow
+            |> Array.mapi (fun i l ->
+                namesIn.Matches l
+                |> Seq.filter (fun m -> not (before + i = line && m.Index >= typing && m.Index <= column))
+                |> Seq.map (fun m -> m.Value)
+                |> Array.ofSeq)
+            |> Array.concat
+
+        match qualifier with
+        | root :: _ when used |> Array.contains root -> None
+        | _ :: _ -> Some []
+        | [] -> Some(used |> Array.filter (fun n -> not (keywords.Contains n)) |> Array.distinct |> List.ofArray)
+
 /// The language service for one prelude.
 type Service(init: AnalysisInit) =
     let checker = FSharpChecker.Create()
@@ -495,29 +597,116 @@ type Service(init: AnalysisInit) =
     /// The lines before what the editor shows: the prelude's for a script, none for a carried file.
     let offsetOf (path: string) = if Sources.isCarried path then 0 else offset
 
-    let checkWith (path: string) (full: string) (options: FSharpProjectOptions) =
+    let lineOf (full: string) (line: int) =
+        let lines = full.Split('\n')
+        if line >= 1 && line <= lines.Length then lines.[line - 1].TrimEnd('\r') else ""
+
+    /// The last check of each of the scripts checked last, the latest first, read without waiting
+    /// by a completion answered beside a check under way.
+    let mutable recent: Recent list = []
+    let keyOf (path: string) = if isNull path then "" else path
+
+    let checkWith (key: string) (path: string) (full: string) (options: FSharpProjectOptions) =
         let parse, answer =
             checker.ParseAndCheckFileInProject(path, full.GetHashCode(), SourceText.ofString full, options)
             |> Async.RunSynchronously
 
         match answer with
-        | FSharpCheckFileAnswer.Succeeded results -> path, full, parse, results
+        | FSharpCheckFileAnswer.Succeeded results ->
+            let latest =
+                { Key = key
+                  Lines = full.Split '\n'
+                  File = path
+                  Parsing = fst (checker.GetParsingOptionsFromProjectOptions options)
+                  Parse = parse
+                  Results = results }
+
+            // Checks are made one at a time, so this is the only writer.
+            Threading.Volatile.Write(&recent, latest :: (recent |> List.filter (fun r -> r.Key <> key) |> List.truncate 3))
+
+            path, full, parse, results
         | FSharpCheckFileAnswer.Aborted -> failwith "the check was aborted"
+
+    /// A script as the checker sees it: what goes before it, then the script; a carried file as it is.
+    let fullOf (path: string) (script: string) =
+        if Sources.isCarried path then script else before path script + script
 
     /// A script checked with what goes before it; a carried file of Marey's in its project.
     let check (path: string) (script: string) =
         if Sources.isCarried path then
             match Sources.projectOf path with
-            | Some(files, file, assembly) -> checkWith file script (optionsOfProject files assembly)
+            | Some(files, file, assembly) -> checkWith (keyOf path) file script (optionsOfProject files assembly)
             | None -> failwith $"{path} is not in a project the app can check"
         else
-            let full = before path script + script
-            let path = pathOf path
-            checkWith path full (optionsFor path full)
+            let full = fullOf path script
+            checkWith (keyOf path) (pathOf path) full (optionsFor (pathOf path) full)
 
-    let lineOf (full: string) (line: int) =
-        let lines = full.Split('\n')
-        if line >= 1 && line <= lines.Length then lines.[line - 1].TrimEnd('\r') else ""
+    /// The completion list at a place from the last check of the script, where the script has
+    /// changed since only about the place: the text parsed again, a matter of milliseconds, and the
+    /// names in scope as that check found them, so that the list need not wait for a check of each
+    /// letter typed. None where that check is not one to go by: of another script, changed
+    /// elsewhere too, a qualifier that is an expression, or a list that comes out empty.
+    let recently (path: string) (script: string) (line: int) (column: int) =
+        match Threading.Volatile.Read &recent |> List.tryFind (fun r -> r.Key = keyOf path) with
+        | Some r when line >= 1 ->
+            let full = fullOf path script
+            let lines = full.Split '\n'
+
+            if line > lines.Length || not (nearby r.Lines lines (line - 1)) then
+                None
+            else
+                let lineText = lines.[line - 1].TrimEnd '\r'
+                let partial = QuickParse.GetPartialLongNameEx(lineText, column - 1)
+
+                match (if namedQualifier lineText partial then unseen r.Lines lines (line - 1) column partial.QualifyingIdents else None) with
+                | None -> None
+                | Some extra ->
+                    let parse =
+                        if lines.Length = r.Lines.Length && Array.forall2 (fun (a: string) b -> String.Equals(a, b, StringComparison.Ordinal)) lines r.Lines then
+                            r.Parse
+                        else
+                            checker.ParseFile(r.File, SourceText.ofString full, r.Parsing) |> Async.RunSynchronously
+
+                    let decls = r.Results.GetDeclarationListInfo(Some parse, line, lineText, partial)
+
+                    if decls.Items.Length = 0 then
+                        None
+                    else
+                        let listed = decls.Items |> Array.map (fun i -> i.NameInList) |> set
+                        Some(decls, extra |> List.filter (fun n -> not (listed.Contains n)))
+        | _ -> None
+
+    /// The completion list at a place: from the last check where it will do, else from a check.
+    let declarations (path: string) (script: string) (line: int) (column: int) =
+        match (try recently path script line column with _ -> None) with
+        | Some found -> found
+        | None ->
+            let _, full, parse, results = check path script
+            let lineText = lineOf full line
+            let partial = QuickParse.GetPartialLongNameEx(lineText, column - 1)
+            results.GetDeclarationListInfo(Some parse, line, lineText, partial), []
+
+    /// The list's entries, and after them the names the lines edited since the check use.
+    let completionsOf (at: At) (decls: DeclarationListInfo, extra: string list) : Completions =
+        { Id = at.Id
+          Items =
+            Array.append
+                (decls.Items
+                 |> Array.map (fun i ->
+                     { Name = i.NameInList
+                       Insert = i.NameInCode
+                       Kind = kindOf i.Glyph
+                       Glyph = glyphOf i.Glyph }))
+                (extra
+                 |> Array.ofList
+                 |> Array.map (fun n ->
+                     { Name = n
+                       Insert = n
+                       Kind = "value"
+                       Glyph = glyphOf FSharpGlyph.Variable })) }
+
+    let describedBy (entry: Entry) (decls: DeclarationListInfo, _: string list) =
+        decls.Items |> Array.tryFind (fun i -> i.NameInList = entry.Name)
 
     /// The identifier at a column, as FCS wants it: its names and the column just past it.
     let island (lineText: string) (column: int) =
@@ -557,21 +746,12 @@ type Service(init: AnalysisInit) =
           Tokens = tokensOf offset (results.GetSemanticClassification None) }
 
     member _.Complete(at: At) : Completions =
-        let offset = offsetOf at.Path
-        let _, full, parse, results = check at.Path at.Text
-        let line = at.Line + offset
-        let lineText = lineOf full line
-        let partial = QuickParse.GetPartialLongNameEx(lineText, at.Column - 1)
-        let decls = results.GetDeclarationListInfo(Some parse, line, lineText, partial)
+        completionsOf at (declarations at.Path at.Text (at.Line + offsetOf at.Path) at.Column)
 
-        { Id = at.Id
-          Items =
-            decls.Items
-            |> Array.map (fun i ->
-                { Name = i.NameInList
-                  Insert = i.NameInCode
-                  Kind = kindOf i.Glyph
-                  Glyph = glyphOf i.Glyph }) }
+    /// The completion list at a place from the last check alone, without a check of its own;
+    /// none where that check will not do.
+    member _.TryComplete(at: At) : Completions option =
+        recently at.Path at.Text (at.Line + offsetOf at.Path) at.Column |> Option.map (completionsOf at)
 
     member _.Hover(at: At) : Hovered =
         let offset = offsetOf at.Path
@@ -591,18 +771,20 @@ type Service(init: AnalysisInit) =
     /// A completion list's entry as its tooltip shows it: the entry of that name in the list at the
     /// place, nothing where there is none.
     member _.Describe(entry: Entry) : Hovered =
-        let offset = offsetOf entry.Path
-        let _, full, parse, results = check entry.Path entry.Text
-        let line = entry.Line + offset
-        let lineText = lineOf full line
-        let partial = QuickParse.GetPartialLongNameEx(lineText, entry.Column - 1)
-        let decls = results.GetDeclarationListInfo(Some parse, line, lineText, partial)
-
-        match decls.Items |> Array.tryFind (fun i -> i.NameInList = entry.Name) with
+        match describedBy entry (declarations entry.Path entry.Text (entry.Line + offsetOf entry.Path) entry.Column) with
         | Some item ->
             let (ToolTipText elements) = item.Description
             tipOf entry.Id elements
         | None -> { Id = entry.Id; Text = ""; Doc = "" }
+
+    /// An entry's description from the last check alone; none where that check will not do or
+    /// does not have the entry.
+    member _.TryDescribe(entry: Entry) : Hovered option =
+        recently entry.Path entry.Text (entry.Line + offsetOf entry.Path) entry.Column
+        |> Option.bind (describedBy entry)
+        |> Option.map (fun item ->
+            let (ToolTipText elements) = item.Description
+            tipOf entry.Id elements)
 
     member _.Signature(at: At) : Signatures =
         let offset = offsetOf at.Path
@@ -768,6 +950,21 @@ type Service(init: AnalysisInit) =
               Text = text
               Outcome = outcomeOf a.Action.Kind outcome }
 
+/// The script the service checks as it starts, so that the first script the editor asks about does
+/// not pay for compiling the checker's paths: records, units, lambdas, a pipeline, Marey's plot.
+let private warmup =
+    """type Row = { Time: float<s>; Displacement: float<m>; Sample: string }
+let rows = Array.init 200 (fun i -> let t = float i * 0.01<s> in { Time = t; Displacement = 0.5 * 9.81<m/s^2> * t * t; Sample = string (i % 3) })
+let peak = rows |> Array.maxBy (fun r -> r.Displacement) |> fun r -> $"{r.Sample}: {r.Displacement}"
+let figure =
+    plot rows {
+        x U.second (fun r -> r.Time)
+        y U.metre (fun r -> r.Displacement)
+        color (fun r -> r.Sample)
+        layer GeomPoint
+    }
+"""
+
 /// Connects to the app's socket and answers it until it closes or the app's process `app` ends.
 let run (socketPath: string) (app: int) : int =
     Worker.outlive app
@@ -795,8 +992,12 @@ let run (socketPath: string) (app: int) : int =
         match request, service with
         | AnalysisRequest.Start init, _ ->
             let s = Service init
-            // The first check compiles the checker's own path; done here, before the editor asks.
-            s.Check { Id = 0; Text = "let __tambour = 1\n"; Path = null } |> ignore
+            // The first check and completion compile the checker's own paths; done here, on a
+            // script like the user's, before the editor asks.
+            s.Check { Id = 0; Text = warmup; Path = null } |> ignore
+            let typed = warmup + "let mean = rows |> Array.averageBy (fun r -> r.Dis"
+            let at: At = { Id = 0; Text = typed; Path = null; Line = typed.Split('\n').Length; Column = typed.Length - typed.LastIndexOf '\n' - 1 }
+            s.TryComplete at |> ignore
             service <- Some s
             send (AnalysisReply.Started (DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds)
         | _, None -> send (AnalysisReply.Failed(idOf request, "the language service has not been started"))
@@ -813,13 +1014,103 @@ let run (socketPath: string) (app: int) : int =
             let rows, x, y = Tambour.Edits.Edits.plotted f.Path f.Figure f.Text |> Option.defaultValue ("", "", "")
             send (AnalysisReply.Plotted { Id = f.Id; Rows = rows; X = x; Y = y })
 
+    /// The script a request is about and its text, for a request that only tells the editor about
+    /// that text: answered for a text since edited, the editor sets it aside. None for the rest.
+    let viewOf (request: AnalysisRequest) =
+        match request with
+        | AnalysisRequest.Check s -> Some(s.Path, s.Text)
+        | AnalysisRequest.Complete a
+        | AnalysisRequest.Hover a
+        | AnalysisRequest.Signature a
+        | AnalysisRequest.Uses a
+        | AnalysisRequest.Definition a -> Some(a.Path, a.Text)
+        | AnalysisRequest.Describe e -> Some(e.Path, e.Text)
+        | _ -> None
+
+    // Requests are read as they come and answered in turn on this thread, but a completion the
+    // last check will do for is answered at once, beside a check under way.
+    let waiting = Collections.Generic.List<AnalysisRequest>()
+    let arrived = new Threading.SemaphoreSlim(0)
+    let mutable closed = false
+
+    let quickly (request: AnalysisRequest) =
+        match request, service with
+        | AnalysisRequest.Complete a, Some s ->
+            match (try s.TryComplete a with _ -> None) with
+            | Some c -> send (AnalysisReply.Completions c); true
+            | None -> false
+        | AnalysisRequest.Describe e, Some s ->
+            match (try s.TryDescribe e with _ -> None) with
+            | Some h -> send (AnalysisReply.Hovered h); true
+            | None -> false
+        | _ -> false
+
+    let reader =
+        Threading.Thread(
+            (fun () ->
+                try
+                    try
+                        let mutable reading = true
+
+                        while reading do
+                            match connection.Receive() with
+                            | None -> reading <- false
+                            | Some bytes ->
+                                match (try Ok(Codec.decodeAnalysisRequest bytes) with ProtocolException m -> Error m) with
+                                | Error message -> send (AnalysisReply.Failed(0, message))
+                                | Ok request ->
+                                    if not (quickly request) then
+                                        lock waiting (fun () -> waiting.Add request)
+                                        arrived.Release() |> ignore
+                    with :? IOException -> ()
+                finally
+                    closed <- true
+                    arrived.Release() |> ignore),
+            IsBackground = true,
+            Name = "analysis requests"
+        )
+
+    reader.Start()
+
+    /// The next request to answer, those before it a later request for an edited text has made
+    /// moot answered as failed; none once the app has gone.
+    let rec next () =
+        arrived.Wait()
+
+        let request, moot =
+            lock waiting (fun () ->
+                if waiting.Count = 0 then
+                    None, false
+                else
+                    let request = waiting.[0]
+                    waiting.RemoveAt 0
+
+                    let moot =
+                        match viewOf request with
+                        | Some(path, text) ->
+                            waiting
+                            |> Seq.exists (fun later ->
+                                match viewOf later with
+                                | Some(p, t) -> String.Equals(p, path, StringComparison.Ordinal) && not (String.Equals(t, text, StringComparison.Ordinal))
+                                | None -> false)
+                        | None -> false
+
+                    Some request, moot)
+
+        match request with
+        | None when closed -> None
+        | None -> next ()
+        | Some r when moot ->
+            (try send (AnalysisReply.Failed(idOf r, "the text was edited since")) with :? IOException -> ())
+            next ()
+        | Some r -> Some r
+
     let rec loop () =
-        match connection.Receive() with
+        match next () with
         | None -> 0
-        | Some bytes ->
-            match (try Ok(Codec.decodeAnalysisRequest bytes) with ProtocolException m -> Error m) with
-            | Error message -> send (AnalysisReply.Failed(0, message))
-            | Ok request ->
+        | Some request ->
+            // A completion the check before it has made quick.
+            if not (quickly request) then
                 try
                     handle request
                 with e ->

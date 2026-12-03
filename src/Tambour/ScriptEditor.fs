@@ -568,15 +568,17 @@ type ScriptEditor() as this =
 
     /// Asks the language service, and hands the answer to `use` on the UI thread if the text is
     /// still the one asked about.
-    let ask (question: LanguageService -> Task<'a>) (answer: 'a -> unit) =
+    let askWhile (still: unit -> bool) (question: LanguageService -> Task<'a>) (answer: 'a -> unit) =
         if not (obj.ReferenceEquals(language, null)) then
             let asked = version
 
             (question language)
                 .ContinueWith(fun (t: Task<'a>) ->
                     if t.IsCompletedSuccessfully then
-                        ui.Post(fun () -> if asked = version then answer t.Result))
+                        ui.Post(fun () -> if asked = version || still () then answer t.Result))
             |> ignore
+
+    let ask question answer = askWhile (fun () -> false) question answer
 
     /// The tokens of a check as stretches of the document, in order.
     let classify (tokens: Token[]) =
@@ -701,8 +703,14 @@ type ScriptEditor() as this =
     let complete (byItself: bool) =
         let line, column = caret ()
         let text = editor.Text
+        let at = editor.CaretOffset
 
-        ask (fun l -> l.CompleteAsync(text, path, line, column)) (fun c ->
+        // A list for the text as it was still does once only a name's letters have been typed on
+        // at the caret since: the list takes what was typed as the choice, as it does when typed
+        // with the list open.
+        let still () = Typing.typedOn text at editor.Text editor.CaretOffset
+
+        askWhile still (fun l -> l.CompleteAsync(text, path, line, column)) (fun c ->
             let start = wordStart ()
             let sofar = editor.Document.GetText(start, editor.CaretOffset - start)
 

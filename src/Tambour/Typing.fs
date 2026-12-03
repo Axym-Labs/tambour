@@ -521,3 +521,17 @@ let enclosingCall (text: string) (caret: int) : int option =
         i <- i - 1
 
     found
+
+/// Whether a text, its caret at `caretNow`, is an earlier one with only a name's letters typed on
+/// at its caret `caretThen` since, the caret after them: what a completion list asked for then
+/// still answers.
+let typedOn (earlier: string) (caretThen: int) (now: string) (caretNow: int) =
+    let added = now.Length - earlier.Length
+
+    added > 0
+    && caretThen >= 0
+    && caretThen <= earlier.Length
+    && caretNow = caretThen + added
+    && String.CompareOrdinal(earlier, 0, now, 0, caretThen) = 0
+    && String.CompareOrdinal(earlier, caretThen, now, caretNow, earlier.Length - caretThen) = 0
+    && Seq.forall isIdentifier (now.Substring(caretThen, added))
