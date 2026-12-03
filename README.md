@@ -29,7 +29,10 @@ script that runs with Run and Stop, Find action and the preferences. The status 
 where you are: the workspace, the script, the figure on screen. Stripes of tool window buttons
 along the edges open the files (Alt+1), the output (Alt+4), the problems (Alt+6), the variables,
 the figure and the figure list, each closing again on a second press. The figure's side collapses
-to its stripe, giving the editor the width.
+to its stripe, giving the editor the width, or goes into a window of its own (View → Figure in a
+window, or the arrow in its header) with its list and actions, for a second screen; the commands'
+keys work there too. It comes back with Dock in its header, by closing its window, or by dragging
+its header onto the main window's right side. Where it was is kept for the next start.
 
 **The figure list** beside the figure shows the figures the script in front drew on its last run,
 as PyCharm's Plots window does. Its history (the clock in its header) keeps every figure of every

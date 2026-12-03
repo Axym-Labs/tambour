@@ -56,6 +56,10 @@ type Preferences =
       Shown: int
       /// The window as it was last closed; none before the first close.
       Window: Placement option
+      /// Whether the figure is in a window of its own, and that window as it was last left;
+      /// none before the figure was first taken out.
+      FigureOut: bool
+      FigureWindow: Placement option
       /// Which of the window's panes are open: the file list, the panel under the script, the
       /// figure's actions.
       FilesOpen: bool
@@ -94,6 +98,8 @@ let defaults =
       Tabs = []
       Shown = 0
       Window = None
+      FigureOut = false
+      FigureWindow = None
       FilesOpen = true
       BottomOpen = true
       ActionsOpen = true
@@ -149,8 +155,8 @@ let read (directory: string) : Preferences =
             | true, b when b.ValueKind = JsonValueKind.False -> false
             | _ -> true
 
-        let window =
-            match root.TryGetProperty "window" with
+        let placement (name: string) =
+            match root.TryGetProperty name with
             | true, w when w.ValueKind = JsonValueKind.Object ->
                 try
                     Some
@@ -162,6 +168,16 @@ let read (directory: string) : Preferences =
                 with _ ->
                     None
             | _ -> None
+
+        let window = placement "window"
+
+        let figureOut =
+            match root.TryGetProperty "figureWindow" with
+            | true, w when w.ValueKind = JsonValueKind.Object ->
+                (match w.TryGetProperty "open" with
+                 | true, o -> o.ValueKind = JsonValueKind.True
+                 | _ -> false)
+            | _ -> false
 
         let number (name: string) (fallback: float) (lo: float, hi: float) =
             match root.TryGetProperty name with
@@ -189,6 +205,8 @@ let read (directory: string) : Preferences =
           Tabs = paths "tabs"
           Shown = shown
           Window = window
+          FigureOut = figureOut
+          FigureWindow = placement "figureWindow"
           FilesOpen = flag "files"
           BottomOpen = flag "bottom"
           ActionsOpen = flag "actions"
@@ -249,6 +267,14 @@ let write (directory: string) (preferences: Preferences) =
               "keys", box (dict [ for KeyValue(k, v) in preferences.Keys -> k, v ])
               match preferences.Window with
               | Some w -> "window", box (dict [ "x", box w.X; "y", box w.Y; "width", box w.Width; "height", box w.Height; "maximized", box w.Maximized ])
+              | None -> ()
+              // The figure's window: whether it is out, and where it was; open alone before it
+              // was first placed.
+              match preferences.FigureWindow with
+              | Some w ->
+                  "figureWindow",
+                  box (dict [ "open", box preferences.FigureOut; "x", box w.X; "y", box w.Y; "width", box w.Width; "height", box w.Height; "maximized", box w.Maximized ])
+              | None when preferences.FigureOut -> "figureWindow", box (dict [ "open", box true ])
               | None -> () ]
     File.WriteAllText(Path.Combine(directory, FileName), JsonSerializer.Serialize(stored, JsonSerializerOptions(WriteIndented = true)))
 

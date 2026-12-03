@@ -239,6 +239,11 @@ type Tabs =
       Deleted: string list -> unit
       /// Moves the workspace's tab into a window of its own.
       Detach: unit -> unit
+      /// The figure's side into a window of its own (true), or back into the window (false), for
+      /// every tab of the window.
+      FigureWindow: bool -> unit
+      /// The figure's window brought to the front.
+      RaiseFigure: unit -> unit
       /// Opens the Preferences dialog.
       Preferences: unit -> unit
       /// The tables of the other tabs, each with its tab's name.
@@ -410,6 +415,8 @@ and Model =
       FiguresOpen: bool
       /// Whether the figure's side is shown, or collapsed to the stripe at the window's right.
       FigureOpen: bool
+      /// Whether the figure's side is in a window of its own rather than at the window's right.
+      FigureWindow: bool
       /// Whether the menus are a bar of their own rather than behind ☰.
       MenuBar: bool
       /// Whether an earlier run's picture is fitted to the pane rather than drawn at its own size.
@@ -602,6 +609,10 @@ type Msg =
     | ToggleHistory
     /// The figure's side shown, or collapsed to its stripe.
     | ToggleFigure
+    /// The figure's side into a window of its own, or back.
+    | ToggleFigureWindow
+    /// The window holding the workspace says where the figure's side is: in its own window or not.
+    | FigureWindowSet of bool
     /// A figure's picture saved or copied: one by id, or the one shown as it is drawn now.
     | SaveImage of int option
     | SaveImageTo of path: string * png: byte[]
@@ -697,6 +708,7 @@ let init (workers: LazyWorkers) (script: string) () : Model * Cmd<Msg> =
       Gallery = Gallery.empty
       FiguresOpen = panes.FiguresOpen
       FigureOpen = panes.FigureOpen
+      FigureWindow = false
       MenuBar = panes.MenuBar
       FitImage = true
       Finding = None
@@ -1642,11 +1654,21 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
     | ToggleFigures ->
         // The list asked for while the figure's side is collapsed opens the side with it.
         let next =
-            if model.FigureOpen then { model with FiguresOpen = not model.FiguresOpen }
+            if model.FigureOpen || model.FigureWindow then { model with FiguresOpen = not model.FiguresOpen }
             else { model with FigureOpen = true; FiguresOpen = true }
 
         keepPanes next
         next, Cmd.none
+    | ToggleFigure when model.FigureWindow ->
+        // Out in its own window, the figure is brought forward rather than hidden.
+        env.Tabs.RaiseFigure()
+        model, Cmd.none
+    | ToggleFigureWindow ->
+        env.Tabs.FigureWindow(not model.FigureWindow)
+        model, Cmd.none
+    | FigureWindowSet out ->
+        // Taken out, the side is shown there whatever it was here; full view is the window's own.
+        { model with FigureWindow = out; FullView = model.FullView && not out; FigureOpen = model.FigureOpen || out }, Cmd.none
     | ToggleFigure ->
         let next = { model with FigureOpen = not model.FigureOpen; FullView = model.FullView && not model.FigureOpen }
         keepPanes next
@@ -3331,9 +3353,11 @@ let commands: Command list =
       c "_View" "_Actions" "Ctrl+Shift+A" [] ToggleActions always
       c "_View" "Fi_gure" "" [] ToggleFigure always
       c "_View" "Figure _list" "" [] ToggleFigures always
+      c "_View" "Figure in a _window" "" [] ToggleFigureWindow (fun m -> not m.FigureWindow)
+      c "_View" "_Dock figure" "" [] ToggleFigureWindow (fun m -> m.FigureWindow)
       c "_View" "_Main menu as a bar" "" [] ToggleMenuBar always
       c "_View" "_Files" "Ctrl+Shift+E" [ "Alt+D1" ] ToggleFiles (fun m -> m.Project.IsSome)
-      c "_View" "F_ull view" "Ctrl+Shift+F" [] ToggleFullView always
+      c "_View" "F_ull view" "Ctrl+Shift+F" [] ToggleFullView (fun m -> not m.FigureWindow)
       c "_View" "_Next tab" "Ctrl+Tab" [] (CycleTab 1) always
       c "_View" "Pre_vious tab" "Ctrl+Shift+Tab" [] (CycleTab -1) always
       c "_View" "Move tab to a _new window" "" [] DetachTab always
@@ -3419,6 +3443,8 @@ let private alsoCalled =
           "_Variables", "explorer values watch inspect data"
           "Fi_gure", "plot pane side collapse hide show"
           "Figure _history", "plots earlier runs previous"
+          "Figure in a _window", "plot detach undock float floating separate second screen monitor display"
+          "_Dock figure", "plot attach reattach dock pin back main window"
           "_Delete figure", "close plot"
           "Delete _all figures", "close all plots"
           "Save all _images…", "save all plots"
@@ -3584,7 +3610,9 @@ let breadcrumb (model: Model) : string list =
       | Some f -> f
       | None -> () ]
 
-let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
+/// The window's view and the figure's side, which is drawn in the window's right column or, out
+/// in a window of its own, there.
+let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
     let look = model.Look
     let brush (c: Color) = SolidColorBrush c
 
@@ -4692,17 +4720,31 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                       paneAction "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5" "Close this script" false (fun () -> dispatch (CloseScript front))
                   | _ -> () ]
 
+    // Named, so that a drag of it in the figure's own window can be told from a click.
     let figureHeader =
-        paneHeader
-            [ paneTab "Figure" None None true ignore ]
-            []
-            [ paneAction "M2,4.5 H14 M2,11.5 H14 M5.5,2.75 V6.25 M10.5,9.75 V13.25" (tipOf "Show or hide the figure's actions" "_Actions") model.ActionsOpen (fun () -> dispatch ToggleActions)
-              paneAction "M6.5,4 L10.5,8 L6.5,12" (tipOf "Collapse the figure to its stripe" "Fi_gure") false (fun () -> dispatch ToggleFigure)
-              paneAction "M8,1.75 A6.25,6.25 0 1 1 7.99,1.75 Z M8,7.25 V11.25 M8,4.8 V4.81" "Drag to zoom · Shift+drag pans · double-click resets" false ignore
-              if model.FullView then
-                  paneAction "M6,2.5 V6 H2.5 M10,2.5 V6 H13.5 M13.5,10 H10 V13.5 M2.5,10 H6 V13.5" (tipOf "Leave the full view" "F_ull view") true (fun () -> dispatch ToggleFullView)
-              else
-                  paneAction "M2.5,6 V2.5 H6 M10,2.5 H13.5 V6 M13.5,10 V13.5 H10 M6,13.5 H2.5 V10" (tipOf "Full view" "F_ull view") false (fun () -> dispatch ToggleFullView) ]
+        Border.create [
+            Border.dock Dock.Top
+            Border.name "figure header"
+            Border.child (
+                paneHeader
+                    [ paneTab "Figure" None None true ignore ]
+                    []
+                    [ paneAction "M2,4.5 H14 M2,11.5 H14 M5.5,2.75 V6.25 M10.5,9.75 V13.25" (tipOf "Show or hide the figure's actions" "_Actions") model.ActionsOpen (fun () -> dispatch ToggleActions)
+                      if model.FigureWindow then
+                          // A box with an arrow into its right side: back into the window.
+                          paneAction "M9.5,2.5 H13.5 V13.5 H9.5 M2.5,8 H10.5 M7.5,5 L10.5,8 L7.5,11" (tipOf "Dock the figure back into the window (or drag this header onto it)" "_Dock figure") false (fun () -> dispatch ToggleFigureWindow)
+                      else
+                          paneAction "M6.5,4 L10.5,8 L6.5,12" (tipOf "Collapse the figure to its stripe" "Fi_gure") false (fun () -> dispatch ToggleFigure)
+                          // A box with an arrow out of its top right: into a window of its own.
+                          paneAction "M7,3.5 H3 V13 H12.5 V9 M9,2.5 H13.5 V7 M13.5,2.5 L7.5,8.5" (tipOf "Figure in a window of its own" "Figure in a _window") false (fun () -> dispatch ToggleFigureWindow)
+                      paneAction "M8,1.75 A6.25,6.25 0 1 1 7.99,1.75 Z M8,7.25 V11.25 M8,4.8 V4.81" "Drag to zoom · Shift+drag pans · double-click resets" false ignore
+                      if model.FigureWindow then ()
+                      elif model.FullView then
+                          paneAction "M6,2.5 V6 H2.5 M10,2.5 V6 H13.5 M13.5,10 H10 V13.5 M2.5,10 H6 V13.5" (tipOf "Leave the full view" "F_ull view") true (fun () -> dispatch ToggleFullView)
+                      else
+                          paneAction "M2.5,6 V2.5 H6 M10,2.5 H13.5 V6 M13.5,10 V13.5 H10 M6,13.5 H2.5 V10" (tipOf "Full view" "F_ull view") false (fun () -> dispatch ToggleFullView) ]
+            )
+        ]
 
     /// Find action: a field and the commands it finds, over the window under the toolbar.
     let findPopup : IView =
@@ -4868,11 +4910,66 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
               stripeButton "M8,1.75 A6.25,6.25 0 1 1 7.99,1.75 Z M8,4.75 V8.75 M8,11.2 V11.21" "_Problems" "Problems" (model.BottomOpen && model.BottomTab = 0) true (ToggleBottomTab 0)
               stripeButton "M3,3.5 H6 M3,8 H6 M3,12.5 H6 M8.5,3.5 H13 M8.5,8 H13 M8.5,12.5 H13" "_Variables" "Variables" (model.BottomOpen && model.BottomTab = 2) true (ToggleBottomTab 2) ]
 
+    /// The figure's side: its header, the earlier picture's banner, the actions, the time controls,
+    /// the figure list and the figure.
+    let figureSide : IView =
+        DockPanel.create [
+            DockPanel.background (brush look.Surface)
+            DockPanel.children [
+                figureHeader
+                // The figure, the right side's only content: the tables are in the editor area.
+                DockPanel.create [
+                    DockPanel.children [
+                        earlierBanner
+                        Border.create [
+                            Border.dock Dock.Top
+                            Border.isVisible (model.ActionsOpen && viewing.IsNone)
+                            Border.borderBrush (brush look.Line)
+                            Border.borderThickness (Thickness(0.0, 0.0, 0.0, Tokens.border))
+                            Border.child (actionsView model dispatch)
+                        ]
+                        StackPanel.create [
+                            StackPanel.dock Dock.Bottom
+                            StackPanel.isVisible viewing.IsNone
+                            StackPanel.children (model.Controls |> Array.mapi (fun i c -> controlView dispatch i c (model.Playing.Contains i)) |> List.ofArray)
+                        ]
+                        figureList
+                        // The figure as a card, with the same margin on every side.
+                        Border.create [
+                            Border.margin (Thickness Tokens.Space.s4)
+                            Border.borderBrush (brush look.Line)
+                            Border.borderThickness (Thickness Tokens.border)
+                            Border.cornerRadius (CornerRadius Tokens.Radius.md)
+                            Border.clipToBounds true
+                            Border.child (
+                                Grid.create [
+                                    Grid.children [
+                                        Pane.create [
+                                            Visual.isVisible viewing.IsNone
+                                            Pane.picture model.Picture
+                                            Pane.readout model.Readout
+                                            Pane.marks model.Marks
+                                            Pane.onInput (Input >> dispatch)
+                                            Pane.onPicked (Pick >> dispatch)
+                                        ]
+                                        Border.create [
+                                            Border.isVisible viewing.IsSome
+                                            Border.child earlierView
+                                        ]
+                                    ]
+                                ]
+                            )
+                        ]
+                    ]
+                ]
+            ]
+        ]
+
     let rightStripe =
         stripe
             Dock.Right
-            [ stripeButton "M2.5,13.5 H13.5 M2.5,13.5 V2.5 M4.5,11 L7,7.5 L9.5,9 L13,4.5" "Fi_gure" "Figure" model.FigureOpen true ToggleFigure
-              stripeButton listGlyph "Figure _list" "Figure list" (model.FigureOpen && model.FiguresOpen) true ToggleFigures ]
+            [ stripeButton "M2.5,13.5 H13.5 M2.5,13.5 V2.5 M4.5,11 L7,7.5 L9.5,9 L13,4.5" "Fi_gure" "Figure" (model.FigureOpen || model.FigureWindow) true ToggleFigure
+              stripeButton listGlyph "Figure _list" "Figure list" ((model.FigureOpen || model.FigureWindow) && model.FiguresOpen) true ToggleFigures ]
             []
 
     DockPanel.create [
@@ -4892,7 +4989,8 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                 // The full view gives the right side the whole width.
                 // Collapsed, the figure's side gives the editor area the whole width.
                 Grid.columnDefinitions (
-                    if model.FullView then "0,0,*"
+                    if model.FigureWindow then "*,0,0"
+                    elif model.FullView then "0,0,*"
                     elif not model.FigureOpen then "*,0,0"
                     else $"{inv split}*,{Tokens.border},{inv (1.0 - split)}*"
                 )
@@ -4976,66 +5074,22 @@ let view (env: Env) (model: Model) (dispatch: Msg -> unit) : IView =
                     ]
                     DockPanel.create [
                       Grid.column 2
-                      // Collapsed, nothing of it is drawn: the figure list has a width of its own.
-                      DockPanel.isVisible (model.FigureOpen || model.FullView)
+                      // Collapsed, nothing of it is drawn: the figure list has a width of its own. Out
+                      // in its own window, it is drawn there instead.
+                      DockPanel.isVisible ((model.FigureOpen || model.FullView) && not model.FigureWindow)
                       DockPanel.children [
-                        figureHeader
-                        // The figure, the right side's only content: the tables are in the editor area.
-                        DockPanel.create [
-                            DockPanel.children [
-                                earlierBanner
-                                Border.create [
-                                    Border.dock Dock.Top
-                                    Border.isVisible (model.ActionsOpen && viewing.IsNone)
-                                    Border.borderBrush (brush look.Line)
-                                    Border.borderThickness (Thickness(0.0, 0.0, 0.0, Tokens.border))
-                                    Border.child (actionsView model dispatch)
-                                ]
-                                StackPanel.create [
-                                    StackPanel.dock Dock.Bottom
-                                    StackPanel.isVisible viewing.IsNone
-                                    StackPanel.children (model.Controls |> Array.mapi (fun i c -> controlView dispatch i c (model.Playing.Contains i)) |> List.ofArray)
-                                ]
-                                figureList
-                                // The figure as a card, with the same margin on every side.
-                                Border.create [
-                                    Border.margin (Thickness Tokens.Space.s4)
-                                    Border.borderBrush (brush look.Line)
-                                    Border.borderThickness (Thickness Tokens.border)
-                                    Border.cornerRadius (CornerRadius Tokens.Radius.md)
-                                    Border.clipToBounds true
-                                    Border.child (
-                                        Grid.create [
-                                            Grid.children [
-                                                Pane.create [
-                                                    Visual.isVisible viewing.IsNone
-                                                    Pane.picture model.Picture
-                                                    Pane.readout model.Readout
-                                                    Pane.marks model.Marks
-                                                    Pane.onInput (Input >> dispatch)
-                                                    Pane.onPicked (Pick >> dispatch)
-                                                ]
-                                                Border.create [
-                                                    Border.isVisible viewing.IsSome
-                                                    Border.child earlierView
-                                                ]
-                                            ]
-                                        ]
-                                    )
-                                ]
-                            ]
-                        ]
+                        if not model.FigureWindow then figureSide
                       ]
                     ]
                 ]
             ]
         ]
-    ]
+    ], figureSide
 
 
 /// The worker's replies, the keys, the clock of a playing time control, the script's file on
 /// disk, and the window's title.
-let private subscriptions (host: Control) (titled: string -> unit) (expose: (Msg -> unit) -> unit) (model: Model) : Sub<Msg> =
+let private subscriptions (host: Control) (figureHost: Control) (titled: string -> unit) (expose: (Msg -> unit) -> unit) (model: Model) : Sub<Msg> =
     // Each open script's workers, read for as long as the script is open: what they say goes to
     // their script, in front or not.
     let replies (workers: LazyWorkers) (dispatch: Msg -> unit) : IDisposable =
@@ -5055,10 +5109,22 @@ let private subscriptions (host: Control) (titled: string -> unit) (expose: (Msg
             member _.Dispose() = cts.Cancel() }
 
     // The commands' keys, wherever in the window the focus is, while this workspace is the one
-    // shown. A command that cannot be taken now leaves its key to the focused control (Escape to a
-    // popup, Ctrl+Z to a text box).
-    let keys (dispatch: Msg -> unit) : IDisposable =
+    // shown, and in the figure's own window while it is out. A command that cannot be taken now
+    // leaves its key to the focused control (Escape to a popup, Ctrl+Z to a text box).
+    let keysIn (anchor: Control) (away: bool) (dispatch: Msg -> unit) : IDisposable =
         let mutable top: TopLevel = null
+
+        // From the figure's window, Find action opens in the main window, which is brought forward
+        // to take the typing.
+        let dispatch (msg: Msg) =
+            match msg with
+            | FindAction when away ->
+                match TopLevel.GetTopLevel host with
+                | :? Window as w -> w.Activate()
+                | _ -> ()
+            | _ -> ()
+
+            dispatch msg
         // Shift pressed and let go with nothing between, and when: a second press soon after opens
         // Find action, as PyCharm's double Shift opens its search.
         let mutable shiftAlone = false
@@ -5112,7 +5178,7 @@ let private subscriptions (host: Control) (titled: string -> unit) (expose: (Msg
                     | Some c when c.Enabled model && (not c.InGrid || inGrid ()) && (not c.InEditor || inEditor ()) ->
                         e.Handled <- true
                         dispatch c.Msg
-                    | _ when e.KeyModifiers = KeyModifiers.Alt ->
+                    | _ when e.KeyModifiers = KeyModifiers.Alt && not away ->
                         // Under ☰, Alt and a menu's letter opens that menu, as the bar's access
                         // keys would.
                         let main =
@@ -5140,22 +5206,34 @@ let private subscriptions (host: Control) (titled: string -> unit) (expose: (Msg
 
         let attach () =
             detach ()
-            top <- TopLevel.GetTopLevel host
+            top <- TopLevel.GetTopLevel anchor
+            // The figure's host in the window's own tree is the window's keys' already.
+            if away && obj.ReferenceEquals(top, TopLevel.GetTopLevel host) then top <- null
+
             if not (isNull top) then
                 top.AddHandler(InputElement.KeyDownEvent, handler, RoutingStrategies.Tunnel) |> ignore
                 top.AddHandler(InputElement.KeyUpEvent, released, RoutingStrategies.Tunnel, true) |> ignore
 
         let attached = EventHandler<VisualTreeAttachmentEventArgs>(fun _ _ -> attach ())
         let detached = EventHandler<VisualTreeAttachmentEventArgs>(fun _ _ -> detach ())
-        host.AttachedToVisualTree.AddHandler attached
-        host.DetachedFromVisualTree.AddHandler detached
+        anchor.AttachedToVisualTree.AddHandler attached
+        anchor.DetachedFromVisualTree.AddHandler detached
         attach ()
 
         { new IDisposable with
             member _.Dispose() =
-                host.AttachedToVisualTree.RemoveHandler attached
-                host.DetachedFromVisualTree.RemoveHandler detached
+                anchor.AttachedToVisualTree.RemoveHandler attached
+                anchor.DetachedFromVisualTree.RemoveHandler detached
                 detach () }
+
+    let keys (dispatch: Msg -> unit) : IDisposable =
+        let inWindow = keysIn host false dispatch
+        let inFigure = keysIn figureHost true dispatch
+
+        { new IDisposable with
+            member _.Dispose() =
+                inWindow.Dispose()
+                inFigure.Dispose() }
 
     let clock (dispatch: Msg -> unit) : IDisposable =
         let started = Diagnostics.Stopwatch.StartNew()
@@ -5484,11 +5562,15 @@ type Workspace(script: string, path: string option, language: LanguageService, t
           Renamed = fun before after -> owner.Renamed before after
           Deleted = fun files -> owner.Deleted files
           Detach = fun () -> owner.Detach()
+          FigureWindow = fun out -> owner.FigureWindow out
+          RaiseFigure = fun () -> owner.RaiseFigure()
           Preferences = fun () -> owner.Preferences()
           OtherTables = fun () -> owner.OtherTables()
           PickTable = fun choices -> owner.PickTable choices }
 
     let mutable dispatch: Msg -> unit = ignore
+    /// The figure's side while it is out in a window of its own, which shows this host.
+    let figureHost = HostControl()
     let mutable title = "Tambour"
     let titleChanged = Event<string>()
     let updated = Event<Msg>()
@@ -5557,9 +5639,16 @@ type Workspace(script: string, path: string option, language: LanguageService, t
             updated.Trigger msg
             next, cmd
 
-        Program.mkProgram init step (view env)
-        |> Program.withHost this
-        |> Program.withSubscription (subscriptions this titled (fun d -> dispatch <- d))
+        // One view, drawn into two hosts: the window's, and the figure's own window's while the
+        // figure is out.
+        let setState (model: Model) (dispatch: Msg -> unit) =
+            let main, side = views env model dispatch
+            (this :> IViewHost).Update(Some main)
+            (figureHost :> IViewHost).Update(if model.FigureWindow then Some side else None)
+
+        Program.mkProgram init step (views env)
+        |> Program.withSetState setState
+        |> Program.withSubscription (subscriptions this figureHost titled (fun d -> dispatch <- d))
         |> Program.withTermination (function Ended -> true | _ -> false) ignore
         // Messages from other threads (a task's result, a file watcher) go to the dispatcher the
         // workspace was made on. Avalonia's own sync dispatch reads `Dispatcher.UIThread` on the
@@ -5569,6 +5658,9 @@ type Workspace(script: string, path: string option, language: LanguageService, t
 
     /// Sends the workspace's loop a message, as its own controls do.
     member _.Post(msg: Msg) = dispatch msg
+
+    /// What the figure's own window shows of this workspace while the figure is out.
+    member _.FigureHost: Control = figureHost
 
     /// The window's tabs it asks of, set when it moves to another window.
     member _.Owner
@@ -5681,6 +5773,167 @@ type WindowGroup() =
         this.Windows.Remove window |> ignore
         if this.Windows.Count = 0 then (language :> IDisposable).Dispose()
 
+/// The figure's own window: the figure's side of each tab of one main window, the front tab's
+/// shown, as the main window's deck shows its tabs. Its header dragged moves it, and tells where
+/// the pointer is on the screen, so that the main window can take the figure back where it is let
+/// go over the place the figure had.
+[<AllowNullLiteral>]
+type FigureWindow() as this =
+    inherit Window()
+
+    let deck = Avalonia.Controls.Grid()
+    let dragged = Event<PixelPoint>()
+    let dropped = Event<PixelPoint>()
+    /// Where a press on the header was, on the screen, and the window's place then; set as a drag.
+    let mutable pressed: (PixelPoint * PixelPoint) option = None
+    let mutable dragging = false
+
+    let onScreen (e: PointerEventArgs) = this.PointToScreen(e.GetPosition this)
+
+    let inHeader (source: obj) =
+        match source with
+        | :? Visual as v ->
+            let chain = Seq.append [ v ] (v.GetVisualAncestors()) |> List.ofSeq
+            // The header's actions (each with its tip) are their own; the rest of it, its title
+            // among it, is the handle.
+            chain |> List.exists (fun a -> (match a with :? Control as c -> c.Name = "figure header" | _ -> false))
+            && not (chain |> List.exists (fun a -> a :? Button && not (isNull (ToolTip.GetTip(a :?> Button)))))
+        | _ -> false
+
+    do
+        this.Title <- "Figure"
+        this.Width <- 640.0
+        this.Height <- 720.0
+        this.Content <- deck
+
+        this.AddHandler(
+            InputElement.PointerPressedEvent,
+            EventHandler<PointerPressedEventArgs>(fun _ e ->
+                if e.GetCurrentPoint(this).Properties.IsLeftButtonPressed && inHeader e.Source then
+                    pressed <- Some(onScreen e, this.Position)
+                    dragging <- false
+                    e.Pointer.Capture this
+                    e.Handled <- true),
+            RoutingStrategies.Tunnel
+        )
+        |> ignore
+
+        this.AddHandler(
+            InputElement.PointerMovedEvent,
+            EventHandler<PointerEventArgs>(fun _ e ->
+                match pressed with
+                | Some(start, at) ->
+                    let now = onScreen e
+                    let moved = PixelPoint(now.X - start.X, now.Y - start.Y)
+
+                    if dragging || abs moved.X + abs moved.Y > int (Tokens.Space.s2 * this.RenderScaling) then
+                        dragging <- true
+                        // The window follows where the system lets it; the pointer is what counts.
+                        this.Position <- PixelPoint(at.X + moved.X, at.Y + moved.Y)
+                        dragged.Trigger now
+                | None -> ()),
+            RoutingStrategies.Tunnel
+        )
+        |> ignore
+
+        this.AddHandler(
+            InputElement.PointerReleasedEvent,
+            EventHandler<PointerReleasedEventArgs>(fun _ e ->
+                match pressed with
+                | Some _ ->
+                    let wasDragging = dragging
+                    pressed <- None
+                    dragging <- false
+                    e.Pointer.Capture null
+
+                    if wasDragging then
+                        dropped.Trigger(onScreen e)
+                | None -> ()),
+            RoutingStrategies.Tunnel
+        )
+        |> ignore
+
+        this.AddHandler(
+            InputElement.PointerCaptureLostEvent,
+            EventHandler<PointerCaptureLostEventArgs>(fun _ _ ->
+                if dragging then dropped.Trigger(PixelPoint(Int32.MinValue, Int32.MinValue))
+                pressed <- None
+                dragging <- false)
+        )
+        |> ignore
+
+    /// The pointer on the screen while the header is dragged.
+    member _.Dragged = dragged.Publish
+
+    /// Where the header was let go after a drag, on the screen.
+    member _.Dropped = dropped.Publish
+
+    /// A tab's figure side into the window, and out of it.
+    member _.Add(host: Control) =
+        if not (deck.Children.Contains host) then deck.Children.Add host
+
+    member _.Remove(host: Control) = deck.Children.Remove host |> ignore
+
+    /// Shows one tab's figure side, or none.
+    member _.Show(host: Control) =
+        for c in deck.Children do
+            c.IsVisible <- obj.ReferenceEquals(c, host)
+
+    /// The tabs' figure sides it holds.
+    member _.Hosts = List.ofSeq deck.Children
+
+/// A window placed where it was kept, as large, maximized if it was; a place on no screen now (one
+/// unplugged since) left to the system, and no larger than the screen it lands on.
+let private placeWindow (window: Window) (p: Preferences.Placement) =
+    window.Width <- p.Width
+    window.Height <- p.Height
+    window.Position <- PixelPoint(p.X, p.Y)
+    window.WindowStartupLocation <- WindowStartupLocation.Manual
+
+    window.Opened.Add(fun _ ->
+        let onScreen = window.Screens.All |> Seq.exists (fun s -> s.Bounds.Contains(PixelPoint(p.X + 16, p.Y + 16)))
+        if not onScreen && window.Screens.All.Count > 0 then window.WindowStartupLocation <- WindowStartupLocation.CenterScreen
+
+        match window.Screens.ScreenFromWindow window with
+        | null -> ()
+        | screen ->
+            let area = screen.WorkingArea
+            let scale = screen.Scaling
+            let width = min window.Width (float area.Width / scale)
+            let height = min window.Height (float area.Height / scale)
+
+            if width < window.Width || height < window.Height then
+                window.Width <- width
+                window.Height <- height
+
+            let x = Math.Clamp(window.Position.X, area.X, max area.X (area.Right - int (width * scale)))
+            let y = Math.Clamp(window.Position.Y, area.Y, max area.Y (area.Bottom - int (height * scale)))
+            if PixelPoint(x, y) <> window.Position then window.Position <- PixelPoint(x, y)
+
+        if p.Maximized then window.WindowState <- WindowState.Maximized)
+
+/// The place a window had last while neither maximized nor minimized, as it is to be kept.
+type private Tracked(window: Window) =
+    let mutable normal = (window.Position, window.Width, window.Height)
+
+    let track () =
+        if window.WindowState = WindowState.Normal then normal <- (window.Position, window.Width, window.Height)
+
+    do
+        window.PositionChanged.Add(fun _ -> track ())
+        window.PropertyChanged.Add(fun e -> if e.Property = Window.ClientSizeProperty then track ())
+        // Taken as closing begins: once closed, the window no longer knows where it was.
+        window.Closing.Add(fun _ -> track ())
+
+    member _.Placement: Preferences.Placement =
+        let position, width, height = normal
+
+        { X = position.X
+          Y = position.Y
+          Width = width
+          Height = height
+          Maximized = (window.WindowState = WindowState.Maximized) }
+
 /// The main window: a tab per workspace, and the language service they share, which end when it
 /// closes. Closing a tab or the window asks first about what is unsaved. It opens a tab for each
 /// script or path given, and shows the start view while it has none. A tab dragged out of it, or
@@ -5706,6 +5959,12 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
     let mutable labels: string list = []
     /// Set once the window's unsaved work has been asked about, so that closing goes ahead.
     let mutable closing = false
+    /// The figure's own window while the figure is out, and where it is; set as the main window
+    /// closes, so that the figure is kept out for the next start.
+    let mutable figure: FigureWindow option = None
+    let mutable quitting = false
+    /// Over the deck's right side while the figure's header is dragged there: where it docks.
+    let dropTarget = Border(IsHitTestVisible = false, IsVisible = false, HorizontalAlignment = HorizontalAlignment.Right, ZIndex = 1)
 
     /// The scripts and projects opened, most recent first: kept in the user's settings, or for this
     /// run only where there are none (a test's).
@@ -5900,6 +6159,7 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
             active <- i
             workspaces |> Seq.iteri (fun j w -> w.IsVisible <- (j = i))
             this.Title <- workspaces.[i].Title
+            showFigure ()
             refresh false
 
     /// The start view, in place of a tab while there is none.
@@ -5908,6 +6168,7 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
         this.Title <- "Tambour"
         start.Child <- startView.Value ()
         start.IsVisible <- true
+        showFigure ()
         refresh true
 
     /// What the start view's menus and keys do, there being no tab to do it.
@@ -5965,6 +6226,8 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
                         | _ when left.Length < scripts.Length -> w.Post(ScriptsDeleted files)
                         | _ -> ()
           Detach = fun () -> if workspaces.Count > 1 then detach (self ()) None |> ignore
+          FigureWindow = fun out -> if out then figureOut () else figureIn ()
+          RaiseFigure = fun () -> figure |> Option.iter (fun f -> f.Activate())
           Preferences = fun () -> openPreferences ()
           OtherTables =
             fun () ->
@@ -6012,6 +6275,14 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
         workspaces.Add w
         deck.Children.Add w
         w.Post(RecentChanged recent)
+
+        // Its figure where this window has it: in its own window, or here.
+        match figure with
+        | Some f ->
+            f.Add w.FigureHost
+            w.Post(FigureWindowSet true)
+        | None -> w.Post(FigureWindowSet false)
+
         show (workspaces.Count - 1)
 
     /// A workspace's tab out of this window, the workspace kept: for another window to take, or
@@ -6027,6 +6298,7 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
             let i = workspaces.IndexOf w
             workspaces.RemoveAt i
             deck.Children.Remove w |> ignore
+            figure |> Option.iter (fun f -> f.Remove w.FigureHost)
 
             if workspaces.Count = 0 then emptied ()
             else show (min i (workspaces.Count - 1))
@@ -6134,6 +6406,112 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
                 release w
                 (w :> IDisposable).Dispose()
         }
+
+    /// The front tab's figure side in the figure's window, and its name on the window.
+    and showFigure () =
+        match figure with
+        | Some f when active >= 0 ->
+            let w = workspaces.[active]
+            f.Show w.FigureHost
+            f.Title <- $"Figure · {w.TabName}"
+        | Some f ->
+            f.Show null
+            f.Title <- "Figure"
+        | None -> ()
+
+    /// Whether the figure is out, and where its window is, kept for the next start: the first
+    /// window's, as its own place is; not a window a tab was moved into.
+    and keepFigure (out: bool) (placement: Preferences.Placement option) =
+        match App.SettingsDirectory with
+        | null -> ()
+        | _ when moved -> ()
+        | dir ->
+            try
+                let p = Preferences.read dir
+                Preferences.write dir { p with FigureOut = out; FigureWindow = placement |> Option.orElse p.FigureWindow }
+            with _ ->
+                ()
+
+    /// Where the figure docks when its header is let go: the place its side has in the front tab,
+    /// on the screen.
+    and dropZone () : PixelRect option =
+        if active < 0 || not this.IsVisible || this.WindowState = WindowState.Minimized then None
+        else
+            let size = deck.Bounds.Size
+            let width = size.Width * (1.0 - Math.Clamp(workspaces.[active].Model.Split, 0.05, 0.95))
+            let a = deck.PointToScreen(Point(size.Width - width, 0.0))
+            let b = deck.PointToScreen(Point(size.Width, size.Height))
+            Some(PixelRect(a, b))
+
+    and overDrop (at: PixelPoint) =
+        dropZone () |> Option.exists (fun r -> r.Contains at)
+
+    /// The drop target shown, or not.
+    and showDrop (on: bool) =
+        if on then
+            let look = look ()
+            dropTarget.Width <- deck.Bounds.Width * (1.0 - Math.Clamp(workspaces.[active].Model.Split, 0.05, 0.95))
+            dropTarget.Background <- SolidColorBrush look.Roles.Selected
+            dropTarget.BorderBrush <- SolidColorBrush look.Accent
+            dropTarget.BorderThickness <- Thickness(2.0 * Tokens.border)
+
+        dropTarget.IsVisible <- on
+
+    /// The figure into a window of its own, placed where it was last; brought forward if it is out.
+    and figureOut () =
+        match figure with
+        | Some f -> f.Activate()
+        | None ->
+            let f = new FigureWindow()
+
+            match (preferences ()).FigureWindow with
+            | Some p -> placeWindow f p
+            | None ->
+                // Beside where the figure was, as tall as the window.
+                f.Width <- max f.Width (this.Width * (1.0 - Math.Clamp((if active >= 0 then workspaces.[active].Model.Split else 0.5), 0.05, 0.95)))
+                f.Height <- this.Height
+                f.Position <- PixelPoint(this.Position.X + int (this.Width * this.RenderScaling) - int (f.Width * this.RenderScaling), this.Position.Y)
+
+            let tracked = Tracked f
+            figure <- Some f
+
+            for w in workspaces do
+                f.Add w.FigureHost
+                w.Post(FigureWindowSet true)
+
+            showFigure ()
+            f.Dragged.Add(fun at -> showDrop (overDrop at))
+
+            // Docked once the release that let go of it is over, not inside its handling.
+            f.Dropped.Add(fun at ->
+                showDrop false
+                if overDrop at then Dispatcher.UIThread.Post(fun () -> figureIn ()))
+
+            // Closed, by its own close button or by Dock: the figure comes back. As the main
+            // window closes, it stays out for the next start.
+            f.Closed.Add(fun _ ->
+                showDrop false
+                keepFigure quitting (Some tracked.Placement)
+
+                for h in f.Hosts do
+                    f.Remove h
+
+                figure <- None
+
+                if not quitting then
+                    for w in workspaces do
+                        w.Post(FigureWindowSet false)
+
+                    this.Activate())
+
+            f.Show()
+            keepFigure true None
+
+    /// The figure back into the window.
+    and figureIn () =
+        match figure with
+        | Some f -> f.Close()
+        | None -> ()
 
     do
         this.Title <- "Tambour"
@@ -6246,6 +6624,7 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
         layout.Children.Add tabsRow
         layout.Children.Add deck
         deck.Children.Add start
+        deck.Children.Add dropTarget
         this.Content <- layout
         group.Windows.Add this
 
@@ -6445,7 +6824,14 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
                 }
                 |> ignore)
 
+        // The figure out at the last start, out again, once there are tabs to show it.
+        if not moved && group.Windows.Count = 1 && (preferences ()).FigureOut then
+            this.Opened.Add(fun _ -> figureOut ())
+
         this.Closed.Add(fun _ ->
+            quitting <- true
+            figureIn ()
+
             for w in workspaces do
                 (w :> IDisposable).Dispose()
 
@@ -6515,6 +6901,12 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
 
     /// Moves a tab into a new window of the group, which it returns.
     member _.MoveToNewWindow(w: Workspace) = detach w None
+
+    /// The figure's own window while the figure is out, or null.
+    member _.FigureWindow: FigureWindow = Option.toObj figure
+
+    /// Whether the drop target is shown, where a dragged figure would dock.
+    member _.DropShown = dropTarget.IsVisible
 
     /// Moves a tab into another window of the group.
     member _.MoveTo(w: Workspace, target: MainWindow) = give w target
