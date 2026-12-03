@@ -249,6 +249,22 @@ let ``completion comes by itself where a name is used`` () =
     for quiet in [ "let p‸"; "let mutable p‸"; "fun r‸"; "type R‸"; "// pre‸"; "let s = \"pre‸"; "let n = 1e‸"; "let a = ‸" ] do
         Assert.False(at quiet, quiet)
 
+/// A completion list asked for at one text still answers a later one where only a name's letters
+/// were typed on at the caret. The caret is at ‸.
+[<Fact>]
+let ``a list asked for still answers once only letters were typed on`` () =
+    let on (earlier: string) (now: string) =
+        Typing.typedOn (earlier.Replace("‸", "")) (earlier.IndexOf '‸') (now.Replace("‸", "")) (now.IndexOf '‸')
+
+    Assert.True(on "let a = c‸\nlet b = 2" "let a = cle‸\nlet b = 2")
+    Assert.True(on "xs.‸ |> f" "xs.Le‸ |> f")
+    Assert.False(on "let a = c‸" "let a = c‸")
+    Assert.False(on "let a = c‸" "let a = c.‸")
+    Assert.False(on "let a = c‸" "let a = c x‸")
+    Assert.False(on "let a = c‸\nlet b = 2" "let a = cl‸\nlet b = 3")
+    Assert.False(on "let a = c‸" "let a = xc‸")
+    Assert.False(on "let a = c‸" "let a = cl‸e")
+
 /// The call the caret is in: the nearest parenthesis before it not closed before it, past lists
 /// and records; none outside every call, or in a string or comment only.
 [<Fact>]
