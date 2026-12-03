@@ -417,6 +417,9 @@ and Model =
       FigureOpen: bool
       /// Whether the figure's side is in a window of its own rather than at the window's right.
       FigureWindow: bool
+      /// The figure pane's size as it last said it, the workspace's: given to a script's workers
+      /// when the script comes to the front, as the pane says it again only when it changes.
+      PaneSize: LiveInput option
       /// Whether the menus are a bar of their own rather than behind ☰.
       MenuBar: bool
       /// Whether an earlier run's picture is fitted to the pane rather than drawn at its own size.
@@ -709,6 +712,7 @@ let init (workers: LazyWorkers) (script: string) () : Model * Cmd<Msg> =
       FiguresOpen = panes.FiguresOpen
       FigureOpen = panes.FigureOpen
       FigureWindow = false
+      PaneSize = None
       MenuBar = panes.MenuBar
       FitImage = true
       Finding = None
@@ -1301,8 +1305,16 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
                 let next = unpark p { model with Order = order; Parked = model.Parked.Add(front, park model).Remove path; Tab = 0 }
                 // The open tabs, and which is in front, are kept as a layout is.
                 writeProject next
+                // Its workers given the pane's size first: they may never have had it, and their
+                // figure would be laid out at a default one, or have the size it was when it was
+                // put aside.
+                let sized =
+                    match next.PaneSize with
+                    | Some size -> send next (Request.Live size)
+                    | None -> Cmd.none
+
                 // A script opened now runs, as opening a workspace runs its script.
-                next, (if Array.isEmpty p.Figures && not p.Running && p.Output = "" then Cmd.ofMsg Run else Cmd.none)
+                next, Cmd.batch [ sized; (if Array.isEmpty p.Figures && not p.Running && p.Output = "" then Cmd.ofMsg Run else Cmd.none) ]
     | CloseScript path when model.Path = Some path ->
         // The one in front: the one before it, or after, comes to the front, and it then closes.
         let order = openScripts model
@@ -1691,6 +1703,7 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         let next = { model with MenuBar = not model.MenuBar }
         keepPanes next
         next, Cmd.none
+    | Input input when input.Kind = "size" -> { model with PaneSize = Some input }, send model (Request.Live input)
     | Input input -> model, send model (Request.Live input)
     | SetControl(index, value) ->
         match Array.tryItem index model.Controls with

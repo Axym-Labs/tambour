@@ -658,3 +658,37 @@ let ``closing the script in front leaves the other in front`` () =
     close.RaiseEvent(Avalonia.Interactivity.RoutedEventArgs Button.ClickEvent)
     pumpUntil 10.0 "a closed, b in front" (fun () -> w.Model.Path = Some(file "b.fsx") && Shell.openScripts w.Model = [ file "b.fsx" ])
     window.Close()
+
+/// Another script of the workspace brought to the front draws its first figure at the pane's size:
+/// its workers, new, are given the size the pane already has, which no change of it would send.
+[<AvaloniaFact>]
+let ``another script's first figure is laid out at the pane's size`` () =
+    let dir = (Directory.CreateTempSubdirectory "tambour-size").FullName
+    Project.makeWorkspace dir
+    let file name = Path.Combine(dir, name)
+    File.WriteAllText(file "a.fsx", decay)
+    File.WriteAllText(file "b.fsx", decay.Replace("2.0<s>", "4.0<s>"))
+    Project.write dir (Project.defaults "a.fsx")
+
+    // The figure's actions hidden, which otherwise come and go with the switch and send the pane's
+    // size again on their own.
+    let settings = (Directory.CreateTempSubdirectory "tambour-settings").FullName
+    Preferences.write settings { Preferences.defaults with ActionsOpen = false }
+    let before = App.SettingsDirectory
+    App.SettingsDirectory <- settings
+    use _ = { new IDisposable with member _.Dispose() = App.SettingsDirectory <- before }
+    let window = new Shell.MainWindow(Shell.example, Some dir)
+    window.Width <- 1280.0
+    window.Height <- 800.0
+    window.Show()
+    let w = window.Workspaces.[0]
+    let pane = window.GetVisualDescendants().OfType<FigurePane>().Single()
+    pumpUntil 60.0 "a's figure" (fun () -> w.Model.Path = Some(file "a.fsx") && not (isNull pane.Picture))
+    Assert.Equal(pane.Bounds.Width, float pane.Picture.Extent.Width, 1)
+
+    window.Post(Shell.OpenTab(file "b.fsx"))
+    pumpUntil 60.0 "b's figure" (fun () ->
+        w.Model.Path = Some(file "b.fsx") && not (isNull pane.Picture) && w.Model.Figures.Length = 1 && not w.Model.Running)
+    Assert.Equal(pane.Bounds.Width, float pane.Picture.Extent.Width, 1)
+    Assert.Equal(pane.Bounds.Height, float pane.Picture.Extent.Height, 1)
+    window.Close()
