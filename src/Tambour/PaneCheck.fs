@@ -172,6 +172,10 @@ let private check (asked: float option) (pane: FigurePane) (window: Controls.Win
         let mutable backend = "?"
         use _ = pane.Painted.Subscribe(function Painted b -> backend <- b | PaintFailed _ -> ())
 
+        // Why the GPU path could not draw, read where it was asked to: the pane forgets it as soon
+        // as it shows a picture of the vector path, as the checks after the loop do.
+        let mutable gpuFailure = None
+
         for label, node in figures () do
             let picture = Picture(node, extent, 0)
             // Twice: the first frame of a new path may come before its surface is settled.
@@ -190,6 +194,9 @@ let private check (asked: float option) (pane: FigurePane) (window: Controls.Win
                     IO.File.WriteAllBytes(IO.Path.Combine(dir, $"{name}-{scaling}-{suffix}.png"), data.ToArray())
                 save shown "pane"
                 save expected "export"
+            if picture.Path = Gpu then
+                gpuFailure <- pane.GpuFailure
+
             let c = compare shown expected
             let held = holds c
             ok <- ok && held
@@ -202,12 +209,30 @@ let private check (asked: float option) (pane: FigurePane) (window: Controls.Win
 
             say $"""{(if held then "holds" else "FAILS")}  {label}, {path}, scaling {scaling}, canvas {backend}: away from an edge at most {c.WorstAwayFromEdge}/255 (limit 4; {c.AwayOver4} pixels over), mean {c.Mean:F3}/255 (limit 0.5), largest {c.Worst}/255"""
 
+        // A picture shorter than the pane, as a figure held to its aspect is laid out, is drawn
+        // in the pane's middle: the band it covers there is what the export draws.
+        let short = Chart.size 800.0 300.0
+        let node = Chart.toScene short (SelfCheck.figure ())
+        let! _ = presentedOnce (Picture(node, short, 0)) false
+        let! shown = presentedOnce (Picture(node, short, 0)) true
+        use shown = shown.Value
+        use expected = reference scaling short node
+        use band = new SKBitmap()
+        let top = (shown.Height - expected.Height) / 2
+
+        let centred =
+            shown.ExtractSubset(band, SKRectI(0, top, expected.Width, top + expected.Height))
+            && (let c = compare band expected in holds c)
+
+        ok <- ok && centred
+        say $"""{(if centred then "holds" else "FAILS")}  a picture 300 px tall in a 500 px pane, drawn in its middle, scaling {scaling}"""
+
         // A driver drawing on the CPU, as a CI runner's, is timed against no GPU's limit.
         let software =
             pane.GpuRenderer
             |> Option.filter (fun d -> [ "llvmpipe"; "softpipe"; "SwiftShader"; "Microsoft Basic Render" ] |> List.exists d.Contains)
 
-        match pane.GpuFailure, software with
+        match gpuFailure, software with
         | Some reason, _ ->
             // The vectors would take seconds; there is nothing here to time.
             say $"not measured  10^6 points: no GPU renderer on this machine ({reason})"
