@@ -172,6 +172,10 @@ let private check (asked: float option) (pane: FigurePane) (window: Controls.Win
         let mutable backend = "?"
         use _ = pane.Painted.Subscribe(function Painted b -> backend <- b | PaintFailed _ -> ())
 
+        // Why the GPU path could not draw, read where it was asked to: the pane forgets it as soon
+        // as it shows a picture of the vector path, as the checks after the loop do.
+        let mutable gpuFailure = None
+
         for label, node in figures () do
             let picture = Picture(node, extent, 0)
             // Twice: the first frame of a new path may come before its surface is settled.
@@ -190,6 +194,9 @@ let private check (asked: float option) (pane: FigurePane) (window: Controls.Win
                     IO.File.WriteAllBytes(IO.Path.Combine(dir, $"{name}-{scaling}-{suffix}.png"), data.ToArray())
                 save shown "pane"
                 save expected "export"
+            if picture.Path = Gpu then
+                gpuFailure <- pane.GpuFailure
+
             let c = compare shown expected
             let held = holds c
             ok <- ok && held
@@ -225,7 +232,7 @@ let private check (asked: float option) (pane: FigurePane) (window: Controls.Win
             pane.GpuRenderer
             |> Option.filter (fun d -> [ "llvmpipe"; "softpipe"; "SwiftShader"; "Microsoft Basic Render" ] |> List.exists d.Contains)
 
-        match pane.GpuFailure, software with
+        match gpuFailure, software with
         | Some reason, _ ->
             // The vectors would take seconds; there is nothing here to time.
             say $"not measured  10^6 points: no GPU renderer on this machine ({reason})"
