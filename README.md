@@ -12,7 +12,7 @@ source, and the source runs unchanged in plain `dotnet fsi`.
 
 ## Status
 
-0.3.0 is the current release, on Marey 1.1.0, for Linux and Windows. It needs no .NET
+0.4.0 is the current release, on Marey 1.2.0, for Linux and Windows. It needs no .NET
 installed, and its packages are on the Releases page.
 
 ## What it does
