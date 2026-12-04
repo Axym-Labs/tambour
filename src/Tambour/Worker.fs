@@ -195,7 +195,8 @@ type private Worker(send: Reply -> unit, flush: unit -> unit) =
                   Timings = timings
                   Heap = GC.GetTotalMemory false
                   Prelude = prelude
-                  Variables = variables }
+                  Variables = variables
+                  Restored = false }
         )
 
     let init (m: Init) =

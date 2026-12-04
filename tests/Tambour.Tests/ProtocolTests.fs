@@ -20,7 +20,8 @@ let private evaluated =
       Timings = { Evaluate = 26.5; Layout = 12.25; Encode = 5.0 }
       Heap = 123456789L
       Prelude = true
-      Variables = [| { Name = "g"; Type = "float<m/s ^ 2>"; Value = "9.81" }; { Name = "λ"; Type = "string"; Value = "\"a\"" } |] }
+      Variables = [| { Name = "g"; Type = "float<m/s ^ 2>"; Value = "9.81" }; { Name = "λ"; Type = "string"; Value = "\"a\"" } |]
+      Restored = false }
 
 let requests: obj[] list =
     [ Request.Init

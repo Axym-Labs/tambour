@@ -417,6 +417,9 @@ and Model =
       FigureOpen: bool
       /// Whether the figure's side is in a window of its own rather than at the window's right.
       FigureWindow: bool
+      /// The figure pane's size as it last said it, the workspace's: given to a script's workers
+      /// when the script comes to the front, as the pane says it again only when it changes.
+      PaneSize: LiveInput option
       /// Whether the menus are a bar of their own rather than behind ☰.
       MenuBar: bool
       /// Whether an earlier run's picture is fitted to the pane rather than drawn at its own size.
@@ -709,6 +712,7 @@ let init (workers: LazyWorkers) (script: string) () : Model * Cmd<Msg> =
       FiguresOpen = panes.FiguresOpen
       FigureOpen = panes.FigureOpen
       FigureWindow = false
+      PaneSize = None
       MenuBar = panes.MenuBar
       FitImage = true
       Finding = None
@@ -1301,15 +1305,31 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
                 let next = unpark p { model with Order = order; Parked = model.Parked.Add(front, park model).Remove path; Tab = 0 }
                 // The open tabs, and which is in front, are kept as a layout is.
                 writeProject next
+                // Its workers given the pane's size first: they may never have had it, and their
+                // figure would be laid out at a default one, or have the size it was when it was
+                // put aside.
+                let sized =
+                    match next.PaneSize with
+                    | Some size -> send next (Request.Live size)
+                    | None -> Cmd.none
+
                 // A script opened now runs, as opening a workspace runs its script.
-                next, (if Array.isEmpty p.Figures && not p.Running && p.Output = "" then Cmd.ofMsg Run else Cmd.none)
+                next, Cmd.batch [ sized; (if Array.isEmpty p.Figures && not p.Running && p.Output = "" then Cmd.ofMsg Run else Cmd.none) ]
     | CloseScript path when model.Path = Some path ->
         // The one in front: the one before it, or after, comes to the front, and it then closes.
         let order = openScripts model
         let i = List.findIndex ((=) path) order
 
         match List.tryItem (i - 1) order |> Option.orElse (List.tryItem (i + 1) order) with
-        | Some other -> model, Cmd.batch [ Cmd.ofMsg (Activate other); Cmd.ofMsg (CloseScript path) ]
+        | Some other ->
+            // In one step: should the other not come to the front, this one stays rather than
+            // being asked for again and again.
+            let next, cmd = update env (Activate other) model
+
+            if next.Path = Some path then next, cmd
+            else
+                let after, closed = update env (CloseScript path) next
+                after, Cmd.batch [ cmd; closed ]
         | None -> model, Cmd.none
     | CloseScript path ->
         match model.Parked.TryFind path with
@@ -1468,7 +1488,9 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             let next =
                 { model with
                     Running = false
-                    Gallery = (if e.Ok then Gallery.startRun (scriptName model) model.Gallery else model.Gallery)
+                    // A run made again for a new worker is one the list has: its script may have
+                    // changed since, and its figures would come back as new ones.
+                    Gallery = (if e.Ok && not e.Restored then Gallery.startRun (scriptName model) model.Gallery else model.Gallery)
                     Figures = e.Figures
                     Selected = e.Selected
                     // A run that failed leaves the last good run's values listed.
@@ -1494,7 +1516,10 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             | Error e -> { model with Status = $"a patch did not decode: {e}" }, Cmd.none
         | Reply.Patch _ -> model, Cmd.none
         | Reply.Snapshot frame ->
-            let run = model.Gallery.Run
+            // The run of this script the picture is of: its last, which the worker reported just
+            // before its pictures. Not the newest of any script, which another script's run may
+            // have moved on meanwhile.
+            let run = model.Gallery.Latest.TryFind(scriptName model) |> Option.defaultValue model.Gallery.Run
 
             let name =
                 model.Figures |> Array.tryItem frame.Figure |> Option.map (fun f -> f.Name) |> Option.defaultValue $"figure {frame.Figure + 1}"
@@ -1678,6 +1703,7 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         let next = { model with MenuBar = not model.MenuBar }
         keepPanes next
         next, Cmd.none
+    | Input input when input.Kind = "size" -> { model with PaneSize = Some input }, send model (Request.Live input)
     | Input input -> model, send model (Request.Live input)
     | SetControl(index, value) ->
         match Array.tryItem index model.Controls with
@@ -3908,16 +3934,40 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
             )
         ]
 
-    /// One of a pane's tabs in its header: the accent under the one shown.
-    let paneTab (text: string) (glyph: string option) (count: int option) (selected: bool) (act: unit -> unit) : IView =
+    /// One of a pane's tabs, with what follows its name inside it, such as its close button: the
+    /// accent then runs under both.
+    let rec paneTabWith (text: string) (glyph: string option) (count: int option) (selected: bool) (act: unit -> unit) (after: IView option) : IView =
+        let underline = 2.0 * Tokens.border
+        let accent = if selected then brush look.Accent :> IBrush else Brushes.Transparent
+
+        match after with
+        | Some trailing ->
+            Border.create [
+                Border.height Tokens.Height.paneHeader
+                // Transparent, not none: the gap between the name and what follows is the tab's
+                // too, to press and to drag it by.
+                Border.background Brushes.Transparent
+                Border.borderThickness (Thickness(0.0, 0.0, 0.0, underline))
+                Border.borderBrush accent
+                Border.child (
+                    StackPanel.create [
+                        StackPanel.orientation Orientation.Horizontal
+                        StackPanel.spacing Tokens.Space.s1
+                        StackPanel.children [ tabButton text glyph count selected act (Tokens.Height.paneHeader - underline) 0.0 Brushes.Transparent; trailing ]
+                    ]
+                )
+            ]
+        | None -> tabButton text glyph count selected act Tokens.Height.paneHeader underline accent
+
+    and tabButton (text: string) (glyph: string option) (count: int option) (selected: bool) (act: unit -> unit) (height: float) (underline: float) (accent: IBrush) : IView =
         Button.create [
             Button.background Brushes.Transparent
             Button.cornerRadius (CornerRadius 0.0)
             Button.padding (Thickness 0.0)
             Button.minHeight 0.0
-            Button.height Tokens.Height.paneHeader
-            Button.borderThickness (Thickness(0.0, 0.0, 0.0, 2.0 * Tokens.border))
-            Button.borderBrush (if selected then brush look.Accent :> IBrush else Brushes.Transparent)
+            Button.height height
+            Button.borderThickness (Thickness(0.0, 0.0, 0.0, underline))
+            Button.borderBrush accent
             Button.verticalContentAlignment VerticalAlignment.Center
             Button.onClick ((fun _ -> act ()), SubPatchOptions.Always)
             Button.content (
@@ -3958,6 +4008,10 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
                 ]
             )
         ]
+
+    /// One of a pane's tabs in its header: the accent under the one shown.
+    let paneTab (text: string) (glyph: string option) (count: int option) (selected: bool) (act: unit -> unit) : IView =
+        paneTabWith text glyph count selected act None
 
     /// A small icon button of a pane's header, lit while what it shows is shown.
     let paneAction (data: string) (tip: string) (on: bool) (act: unit -> unit) : IView =
@@ -4043,6 +4097,9 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
                 if mono then TextBlock.fontFamily Palette.code
             ]
 
+        // Keyed by its name: a row is made anew for another variable, not patched, as a control's
+        // name can't change once it is styled; another script's values in front would otherwise
+        // stop the update half-way, and the workspace with it.
         let row (v: VariableInfo) : IView =
             Button.create [
                 Button.name ("variable " + v.Name)
@@ -4073,6 +4130,8 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
                     ]
                 )
             ]
+            |> View.withKey ("variable " + v.Name)
+            :> IView
 
         let header (text: string) (width: float option) : IView =
             TextBlock.create [
@@ -4207,7 +4266,8 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
             Button.padding (Thickness(Tokens.Space.s2, 0.0))
             Button.minHeight 0.0
             Button.cornerRadius (CornerRadius Tokens.Radius.sm)
-            Button.onDoubleTapped ((fun _ -> onOpen ()), SubPatchOptions.Always)
+            // One click opens it, as a list of files is used; the right button's menu has the rest.
+            Button.onClick ((fun _ -> onOpen ()), SubPatchOptions.Always)
             Button.tip tip
             Button.contextMenu (ContextMenu.create [ ContextMenu.viewItems menu ])
             Button.content content
@@ -4250,7 +4310,7 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
               menuItemOf "_New script" NewScript ]
             (listRow 0.0 fileGlyph (Path.GetFileName path) (if opened then look.Text else look.Dim) shown dot)
 
-    // A table of the shown script's workspace, with its rows and columns: a double-click shows it,
+    // A table of the shown script's workspace, with its rows and columns: a click shows it,
     // and its menu renames, duplicates or removes it.
     let tableItem (tab: int) (t: Tambour.Data.Table) : IView =
         let size =
@@ -4671,7 +4731,7 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
                     ]
                 )
                 Panel.children [
-                    paneTab
+                    paneTabWith
                         (Path.GetFileName path + (if changed then " •" else ""))
                         None
                         None
@@ -4679,6 +4739,12 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
                         (fun () ->
                             dispatch (SelectTab 0)
                             dispatch (if front then ShowSource 0 else Activate path))
+                        // Its own close button, as an editor's tab has, under the same accent;
+                        // not on the last one.
+                        (if (openScripts model).Length > 1 then
+                             Some(paneAction "M4.5,4.5 L11.5,11.5 M11.5,4.5 L4.5,11.5" $"Close {Path.GetFileName path}" false (fun () -> dispatch (CloseScript path)))
+                         else
+                             None)
                 ]
             ]
 

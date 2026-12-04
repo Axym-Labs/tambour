@@ -124,7 +124,12 @@ type Evaluated =
       Prelude: bool
       /// The values the script binds, in the order it first names them; empty for a run that
       /// failed, after which the app keeps the last run's.
-      Variables: VariableInfo[] }
+      Variables: VariableInfo[]
+      /// Not a run asked for: the last good script run again by the app's workers to give a new
+      /// worker the figure on screen, after a cancel, a death or a worn-out worker. The worker
+      /// never sets it. Its figures are those of a run already reported, which may be a script
+      /// since changed, so it is no new run of the figure list's.
+      Restored: bool }
 
 /// One control of the figure on screen. `Kind` is `slider`, `select`, `checkbox` or `time`, and
 /// says which of the other fields mean something: a slider's and a time control's range and
