@@ -683,7 +683,12 @@ let ``another script's first figure is laid out at the pane's size`` () =
     window.Show()
     let w = window.Workspaces.[0]
     let pane = window.GetVisualDescendants().OfType<FigurePane>().Single()
-    pumpUntil 60.0 "a's figure" (fun () -> w.Model.Path = Some(file "a.fsx") && not (isNull pane.Picture))
+    // The workspace runs a as it opens, which may be before the pane has said its size: its first
+    // picture can be at the worker's default, laid out again at the pane's once the size arrives.
+    pumpUntil 60.0 "a's figure at the pane's size" (fun () ->
+        w.Model.Path = Some(file "a.fsx")
+        && not (isNull pane.Picture)
+        && abs (float pane.Picture.Extent.Width - pane.Bounds.Width) < 1.0)
     Assert.Equal(pane.Bounds.Width, float pane.Picture.Extent.Width, 1)
 
     window.Post(Shell.OpenTab(file "b.fsx"))
