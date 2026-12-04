@@ -221,3 +221,68 @@ let ``the figure's side collapses to its stripe and comes back`` () =
     pumpUntil 5.0 "the side back" (fun () -> window.CaptureRenderedFrame().Dispose(); pane.IsEffectivelyVisible && abs (editor.Bounds.Width - split) < 2.0)
     Assert.True(w.Model.FigureOpen && w.Model.FiguresOpen)
     window.Close()
+
+/// A figure's binding taken out of the script and run again: the list holds the run's one figure,
+/// the one taken out only in the history.
+[<AvaloniaFact>]
+let ``a figure whose binding is gone goes to the history`` () =
+    let window = new Shell.MainWindow(script "2.0")
+    window.Show()
+    pumpUntil 60.0 "the workers' start" (fun () -> window.Started.IsCompleted)
+    let list = window.GetVisualDescendants().OfType<ListBox>().Single(fun l -> l.Name = "figure list")
+    explain <- fun () -> "; listed: " + String.Join(", ", names list) + $"; status: {window.Workspaces.[0].Model.Status}"
+    window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
+    pumpUntil 30.0 "the run's two pictures" (fun () -> names list = [ "1:decay"; "1:rise" ])
+    list.SelectedIndex <- 1
+    pumpUntil 5.0 "rise on screen" (fun () -> window.Workspaces.[0].Model.Selected = 1)
+
+    let editor = window.GetVisualDescendants().OfType<ScriptEditor>().Single()
+    let at = editor.Text.IndexOf "let rise"
+    editor.Editor.Document.Remove(at, editor.Text.Length - at)
+    window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
+    pumpUntil 30.0 "the second run's picture" (fun () -> (entries list |> List.exists (fun e -> e.Run = 2)))
+    let clock = Stopwatch.StartNew()
+    while clock.Elapsed.TotalSeconds < 2.0 do
+        Dispatcher.UIThread.RunJobs()
+        Thread.Sleep 10
+    log ("model: " + String.Join(", ", window.Workspaces.[0].Model.Gallery.Entries |> List.map (fun e -> $"{e.Run}:{e.Name}:{e.Figure}")))
+    window.CaptureRenderedFrame().Dispose()
+    let shown = list.GetVisualDescendants().OfType<TextBlock>() |> Seq.filter (fun t -> t.IsEffectivelyVisible) |> Seq.map (fun t -> t.Text) |> List.ofSeq
+    log ("shown: " + String.Join(" | ", shown))
+    Assert.Equal<string list>([ "2:decay" ], names list)
+    Assert.DoesNotContain("rise", shown)
+    window.Close()
+
+/// A run stopped after a figure's binding was taken out: the figure chosen afterwards has the last
+/// good script run again for the new worker, which is no new run of the list's, so the figure
+/// taken out does not come back as one.
+[<AvaloniaFact>]
+let ``the run made again after a stop adds no figures to the list`` () =
+    let window = new Shell.MainWindow(script "2.0")
+    window.Show()
+    pumpUntil 60.0 "the workers' start" (fun () -> window.Started.IsCompleted)
+    let w = window.Workspaces.[0]
+    let list = window.GetVisualDescendants().OfType<ListBox>().Single(fun l -> l.Name = "figure list")
+    explain <- fun () -> "; listed: " + String.Join(", ", names list) + $"; status: {w.Model.Status}"
+    window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
+    pumpUntil 30.0 "the run's two pictures" (fun () -> names list = [ "1:decay"; "1:rise" ])
+
+    let editor = window.GetVisualDescendants().OfType<ScriptEditor>().Single()
+    let at = editor.Text.IndexOf "let rise"
+    editor.Editor.Document.Replace(at, editor.Text.Length - at, "while true do ()\n")
+    window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
+    pumpUntil 10.0 "running" (fun () -> w.Model.Running)
+    Thread.Sleep 500
+    window.Post Shell.Cancel
+    pumpUntil 10.0 "stopped" (fun () -> not w.Model.Running)
+
+    // The other figure chosen: the old script, with `rise`, runs again first, unheard.
+    window.Post(Shell.Select 1)
+    pumpUntil 30.0 "rise on screen" (fun () -> not (isNull w.Model.Picture) && w.Model.Picture.Figure = 1)
+    let clock = Stopwatch.StartNew()
+    while clock.Elapsed.TotalSeconds < 2.0 do
+        Dispatcher.UIThread.RunJobs()
+        Thread.Sleep 10
+    Assert.Equal<string list>([ "1:decay"; "1:rise" ], names list)
+    Assert.Equal(1, w.Model.Gallery.Run)
+    window.Close()

@@ -593,3 +593,102 @@ let ``a script's tab dragged onto another's takes its place`` () =
     Assert.Equal<string list>([ file "c.fsx"; file "a.fsx"; file "b.fsx" ], w.Scripts)
     Assert.Equal<string[]>([| "c.fsx"; "a.fsx"; "b.fsx" |], (Project.read dir).Value.Open)
     window.Close()
+
+/// A script just saved and another of the workspace: switching goes both ways, the editor showing
+/// whichever is in front once each has run: their values, of other names, are drawn anew.
+[<AvaloniaFact>]
+let ``a script just saved and another switch both ways`` () =
+    let dir = (Directory.CreateTempSubdirectory "tambour-switch").FullName
+    Project.makeWorkspace dir
+    let file name = Path.Combine(dir, name)
+    File.WriteAllText(file "a.fsx", decay)
+    File.WriteAllText(file "b.fsx", "let b = 2\n")
+    Project.write dir (Project.defaults "a.fsx")
+
+    let window = new Shell.MainWindow(Shell.example, Some dir)
+    window.Show()
+    let w = window.Workspaces.[0]
+    pumpUntil 30.0 "a.fsx open" (fun () -> w.Model.Path = Some(file "a.fsx"))
+    let editor = window.GetVisualDescendants().OfType<ScriptEditor>().First()
+    pumpUntil 10.0 "a in the editor" (fun () -> editor.Text = decay)
+
+    editor.Editor.CaretOffset <- editor.Text.Length
+    editor.Editor.TextArea.PerformTextInput "// saved\n"
+    window.KeyPress(Key.S, RawInputModifiers.Control, PhysicalKey.S, null)
+    pumpUntil 10.0 "the save" (fun () -> File.ReadAllText(file "a.fsx") = decay + "// saved\n")
+
+    for _ in 1..3 do
+        window.Post(Shell.OpenTab(file "b.fsx"))
+        pumpUntil 10.0 "b in the editor" (fun () -> w.Model.Path = Some(file "b.fsx") && editor.Text = "let b = 2\n")
+        // b's run, and a's, the save started, done while b is in front: their values differ.
+        pumpUntil 60.0 "the runs done" (fun () ->
+            not w.Model.Running
+            && w.Model.Variables.Length > 0
+            && (match w.Model.Parked.TryFind(file "a.fsx") with Some a -> not a.Running && a.Variables.Length > 0 | None -> false))
+        window.Post(Shell.OpenTab(file "a.fsx"))
+        pumpUntil 10.0 "a in the editor again" (fun () -> w.Model.Path = Some(file "a.fsx") && editor.Text = decay + "// saved\n")
+
+    window.Close()
+
+/// The script in front closed by the close button on its tab, another having run with values of
+/// other names: the other comes to the front and the closed one goes, rather than the two being
+/// asked for again and again.
+[<AvaloniaFact>]
+let ``closing the script in front leaves the other in front`` () =
+    let dir = (Directory.CreateTempSubdirectory "tambour-close").FullName
+    Project.makeWorkspace dir
+    let file name = Path.Combine(dir, name)
+    File.WriteAllText(file "a.fsx", decay)
+    File.WriteAllText(file "b.fsx", "let b = 2\n")
+    Project.write dir (Project.defaults "a.fsx")
+
+    let window = new Shell.MainWindow(Shell.example, Some dir)
+    window.Show()
+    let w = window.Workspaces.[0]
+    pumpUntil 30.0 "a.fsx open" (fun () -> w.Model.Path = Some(file "a.fsx"))
+    window.Post(Shell.OpenTab(file "b.fsx"))
+    pumpUntil 60.0 "b run" (fun () -> w.Model.Path = Some(file "b.fsx") && not w.Model.Running && w.Model.Variables.Length > 0)
+    window.Post(Shell.Activate(file "a.fsx"))
+    pumpUntil 60.0 "a run" (fun () -> w.Model.Path = Some(file "a.fsx") && not w.Model.Running && w.Model.Variables.Length > 0)
+
+    // Closed by the close button on its own tab.
+    let close =
+        window.GetVisualDescendants().OfType<Button>()
+        |> Seq.find (fun b -> ToolTip.GetTip b = box "Close a.fsx" && b.IsEffectivelyVisible)
+    close.RaiseEvent(Avalonia.Interactivity.RoutedEventArgs Button.ClickEvent)
+    pumpUntil 10.0 "a closed, b in front" (fun () -> w.Model.Path = Some(file "b.fsx") && Shell.openScripts w.Model = [ file "b.fsx" ])
+    window.Close()
+
+/// Another script of the workspace brought to the front draws its first figure at the pane's size:
+/// its workers, new, are given the size the pane already has, which no change of it would send.
+[<AvaloniaFact>]
+let ``another script's first figure is laid out at the pane's size`` () =
+    let dir = (Directory.CreateTempSubdirectory "tambour-size").FullName
+    Project.makeWorkspace dir
+    let file name = Path.Combine(dir, name)
+    File.WriteAllText(file "a.fsx", decay)
+    File.WriteAllText(file "b.fsx", decay.Replace("2.0<s>", "4.0<s>"))
+    Project.write dir (Project.defaults "a.fsx")
+
+    // The figure's actions hidden, which otherwise come and go with the switch and send the pane's
+    // size again on their own.
+    let settings = (Directory.CreateTempSubdirectory "tambour-settings").FullName
+    Preferences.write settings { Preferences.defaults with ActionsOpen = false }
+    let before = App.SettingsDirectory
+    App.SettingsDirectory <- settings
+    use _ = { new IDisposable with member _.Dispose() = App.SettingsDirectory <- before }
+    let window = new Shell.MainWindow(Shell.example, Some dir)
+    window.Width <- 1280.0
+    window.Height <- 800.0
+    window.Show()
+    let w = window.Workspaces.[0]
+    let pane = window.GetVisualDescendants().OfType<FigurePane>().Single()
+    pumpUntil 60.0 "a's figure" (fun () -> w.Model.Path = Some(file "a.fsx") && not (isNull pane.Picture))
+    Assert.Equal(pane.Bounds.Width, float pane.Picture.Extent.Width, 1)
+
+    window.Post(Shell.OpenTab(file "b.fsx"))
+    pumpUntil 60.0 "b's figure" (fun () ->
+        w.Model.Path = Some(file "b.fsx") && not (isNull pane.Picture) && w.Model.Figures.Length = 1 && not w.Model.Running)
+    Assert.Equal(pane.Bounds.Width, float pane.Picture.Extent.Width, 1)
+    Assert.Equal(pane.Bounds.Height, float pane.Picture.Extent.Height, 1)
+    window.Close()
