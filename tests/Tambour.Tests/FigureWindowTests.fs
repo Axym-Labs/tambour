@@ -237,6 +237,41 @@ let ``the figure's window is kept for the next start`` () =
         with _ ->
             ()
 
+/// The figure out at the last start, and the only tab's script deleted since: the window opens on
+/// the start view with the figure's window empty, where it used to throw as it opened.
+[<AvaloniaFact>]
+let ``the figure out at the start with no tab to show`` () =
+    let dir = Path.Combine(Path.GetTempPath(), $"tambour-figure-no-tab-{Guid.NewGuid():N}")
+    Directory.CreateDirectory dir |> ignore
+    let before = App.SettingsDirectory
+    App.SettingsDirectory <- dir
+
+    try
+        let file = Path.Combine(dir, "gone.fsx")
+        File.WriteAllText(file, "let x = 1\n")
+        let window = Shell.MainWindow.Start(Some file)
+        window.Show()
+        pumpUntil 5.0 "a tab" (fun () -> not window.Workspaces.IsEmpty)
+        window.Post Shell.ToggleFigureWindow
+        pumpUntil 5.0 "the figure's window" (fun () -> not (isNull window.FigureWindow))
+        window.Close()
+        Assert.True((Preferences.read dir).FigureOut, "not kept as out")
+        File.Delete file
+
+        let again = Shell.MainWindow.Start None
+        again.Show()
+        pumpUntil 5.0 "the figure out at the start" (fun () -> not (isNull again.FigureWindow) && again.FigureWindow.IsVisible)
+        Assert.Empty(again.Workspaces)
+        Assert.Equal("Figure", again.FigureWindow.Title)
+        again.Close()
+    finally
+        App.SettingsDirectory <- before
+
+        try
+            Directory.Delete(dir, true)
+        with _ ->
+            ()
+
 /// D229 (b): the figure's header dragged back over the main window's right side shows the drop
 /// target there and docks the figure where it is let go; let go elsewhere, it stays out. The
 /// header's buttons are not a handle.
