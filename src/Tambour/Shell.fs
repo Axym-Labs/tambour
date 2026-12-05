@@ -6481,7 +6481,7 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
             f.Show w.FigureHost
             f.Title <- $"Figure · {w.TabName}"
         | Some f ->
-            f.Show null
+            f.Show(null: Control)
             f.Title <- "Figure"
         | None -> ()
 
