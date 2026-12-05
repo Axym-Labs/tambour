@@ -1107,6 +1107,68 @@ let ``a new workspace saves as one file and opens again from it`` () =
     Assert.Equal(1, again.Workspaces.Length)
     closeAll again
 
+/// Save as of a workspace of several scripts takes all of them (#21): the one in front under the new
+/// name, the others under their own, open or not, each with its unsaved work, and the tables. The
+/// file saved from is left as it was saved. A new name another script has already leaves the one in
+/// front its own.
+[<AvaloniaFact>]
+let ``save as takes every script of the workspace with it`` () =
+    let source = (Directory.CreateTempSubdirectory "tambour-saveas-all").FullName
+    Project.makeWorkspace source
+    Tambour.Data.Csv.writeFile (Path.Combine(source, "tables", "runs.csv")) (trial "runs" "auc")
+    File.WriteAllText(Path.Combine(source, "calibration.fsx"), "let gain = 2.0\n")
+    File.WriteAllText(Path.Combine(source, "analysis.fsx"), "let n = 1\n")
+    File.WriteAllText(Path.Combine(source, "notes.fsx"), "let note = 0\n")
+    Project.write source { Project.defaults "calibration.fsx" with Open = [| "calibration.fsx"; "analysis.fsx" |] }
+    let parent = (Directory.CreateTempSubdirectory "tambour-saveas-all-out").FullName
+    let old = Path.Combine(parent, "old.tambour")
+    Bundle.pack source old
+    let before = entries old
+
+    let window = new Shell.MainWindow("", Some old)
+    window.Show()
+    let w = window.Active
+    let at name = Path.Combine(Bundle.cacheOf old, name)
+    pumpUntil 10.0 "the bundle" (fun () -> (editorOf window).Text = "let gain = 2.0\n")
+    window.Post(Shell.Activate(at "analysis.fsx"))
+    pumpUntil 10.0 "analysis in front" (fun () -> w.Model.Path = Some(at "analysis.fsx"))
+    window.Post(Shell.Edited({ Offset = 0; Removed = ""; Inserted = "// tuned\n" }, "// tuned\nlet n = 1\n"))
+    window.Post(Shell.Activate(at "calibration.fsx"))
+    pumpUntil 10.0 "calibration in front" (fun () -> w.Model.Path = Some(at "calibration.fsx"))
+    window.Post(Shell.Edited({ Offset = 0; Removed = ""; Inserted = "// set\n" }, "// set\nlet gain = 2.0\n"))
+    Dispatcher.UIThread.RunJobs()
+
+    let file = Path.Combine(parent, "new.tambour")
+    window.Post(Shell.SaveAs file)
+    pumpUntil 10.0 "the save" (fun () -> w.Unsaved.IsEmpty && File.Exists file)
+    let at name = Path.Combine(Bundle.cacheOf file, name)
+    Assert.Equal<string list>(
+        [ "analysis.fsx"; "mimetype"; "new.fsx"; "notes.fsx"; "tables/runs.csv"; Project.WorkspaceFile ] |> List.sort,
+        entries file |> List.filter (fun e -> e <> Bundle.Thumbnail)
+    )
+    Assert.Equal<string list>([ at "new.fsx"; at "analysis.fsx" ], w.Scripts)
+    Assert.Equal("// set\nlet gain = 2.0\n", File.ReadAllText(at "new.fsx"))
+    Assert.Equal("// tuned\nlet n = 1\n", File.ReadAllText(at "analysis.fsx"))
+    Assert.Equal("let note = 0\n", File.ReadAllText(at "notes.fsx"))
+    Assert.Equal<string list>(before, entries old)
+
+    // Saved as the name of another of its scripts: the one in front keeps its own.
+    let clash = Path.Combine(parent, "analysis.tambour")
+    window.Post(Shell.SaveAs clash)
+    pumpUntil 10.0 "the second save" (fun () -> w.Unsaved.IsEmpty && File.Exists clash)
+    Assert.Contains("new.fsx", entries clash)
+    Assert.Contains("analysis.fsx", entries clash)
+    closeAll window
+
+    let again = new Shell.MainWindow("", Some file)
+    again.Show()
+    let w = again.Active
+    let at name = Path.Combine(Bundle.cacheOf file, name)
+    pumpUntil 10.0 "the new bundle" (fun () -> w.Model.Path = Some(at "new.fsx"))
+    Assert.Equal<string list>([ at "new.fsx"; at "analysis.fsx" ], w.Scripts)
+    Assert.Equal<string list>([ "runs" ], w.Tables |> List.map (fun t -> t.Name))
+    closeAll again
+
 /// Gate 17 (b), in the window: a file action in a bundle is written back at once, without a Save.
 [<AvaloniaFact>]
 let ``a file action in a bundle is written back to it`` () =

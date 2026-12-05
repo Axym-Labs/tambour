@@ -75,7 +75,7 @@ let private json = JsonSerializerOptions(WriteIndented = true)
 
 /// The files a bundle holds, by their path from its directory with `/` between: everything but
 /// the cache's own files and the prelude, which is written again from the tables at every open.
-let private contents (dir: string) =
+let contents (dir: string) =
     Directory.GetFiles(dir, "*", SearchOption.AllDirectories)
     |> Array.map (fun f -> Path.GetRelativePath(dir, f).Replace('\\', '/'))
     |> Array.filter (fun f -> f <> LockFile && f <> StateFile && f <> Tambour.Data.Prelude.FileName)

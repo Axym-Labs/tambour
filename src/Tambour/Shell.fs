@@ -947,6 +947,55 @@ let private skiaOf (model: Model) =
     | Some s -> s.Skia
     | None -> (Project.defaults "").Skia
 
+/// Save as into `dir`, a new workspace's directory: the script in front there named `name`, and the
+/// workspace's other files copied there from its own directory, every path into that one moved with
+/// them, so that the save which follows writes each script's unsaved work into the new workspace.
+/// The other scripts keep their names, and the one in front keeps its own where `name` is another's.
+/// Of a `.tambour`, all it holds is copied; of a directory on disk, its scripts, tables and
+/// settings, not whatever else sits beside them.
+let private carryTo (dir: string) (name: string) (model: Model) : Model =
+    match model.Project with
+    | Some old when Path.GetFullPath old <> Path.GetFullPath dir ->
+        let old = Path.TrimEndingDirectorySeparator(Path.GetFullPath old)
+        let inOld (p: string) = Path.GetDirectoryName(Path.GetFullPath p) = old
+        let front = model.Path |> Option.filter inOld |> Option.map Path.GetFileName
+
+        let files =
+            if model.Bundle.IsSome then
+                Bundle.contents old
+            else
+                [| yield! Project.scripts old
+
+                   for f in [ Project.WorkspaceFile; Project.FileName; Bundle.Thumbnail ] do
+                       if File.Exists(Path.Combine(old, f)) then f
+
+                   let tables = Path.Combine(old, Project.TablesDirectory)
+
+                   if Directory.Exists tables then
+                       for f in Directory.GetFiles(tables, "*", SearchOption.AllDirectories) do
+                           Path.GetRelativePath(old, f) |]
+            |> Array.filter (fun f -> Some f <> front)
+
+        let frontName = if Array.contains name files then front else Some name
+
+        for f in files do
+            let target = Path.Combine(dir, f)
+            Directory.CreateDirectory(Path.GetDirectoryName target) |> ignore
+            File.Copy(Path.Combine(old, f), target, true)
+
+        let move (p: string) =
+            if not (inOld p) then p
+            elif Some(Path.GetFileName p) = front then Path.Combine(dir, Option.get frontName)
+            else Path.Combine(dir, Path.GetFileName p)
+
+        { model with
+            Path = (if front.IsSome then model.Path |> Option.map move else Some(Path.Combine(dir, name)))
+            Order = model.Order |> List.map move
+            Parked = model.Parked |> Seq.map (fun (KeyValue(k, p)) -> move k, { p with Path = p.Path |> Option.map move }) |> Map.ofSeq
+            Back = model.Back |> List.map (fun b -> { b with File = b.File |> Option.map move })
+            Project = Some dir }
+    | _ -> { model with Path = Some(Path.Combine(dir, name)); Project = Some dir }
+
 let private writeProject (model: Model) =
     match model.Project, model.Path with
     | Some dir, Some path when Path.GetDirectoryName path = dir ->
@@ -1987,17 +2036,15 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             | Error why -> { model with Status = $"not saved: {why}" }, Cmd.none
             | Ok dir ->
                 Project.makeWorkspace dir
+                // Copied before the old bundle is closed, which removes its cache.
+                let carried = carryTo dir (Path.GetFileNameWithoutExtension path + ".fsx") model
 
                 match model.Bundle with
                 | Some before when before <> path -> Bundle.close before
                 | _ -> ()
 
                 env.Tabs.Opened path
-
-                { model with
-                    Path = Some(Path.Combine(dir, Path.GetFileNameWithoutExtension path + ".fsx"))
-                    Project = Some dir
-                    Bundle = Some path },
+                { carried with Bundle = Some path },
                 Cmd.batch [ Cmd.ofMsg Save; Cmd.ofMsg FilesChanged ]
         with e ->
             { model with Status = $"not saved: {e.Message}" }, Cmd.none
@@ -2009,8 +2056,11 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             let dir = Path.Combine(Path.GetDirectoryName path, name)
             Directory.CreateDirectory dir |> ignore
             Project.makeWorkspace dir
+            let carried = carryTo dir (name + ".fsx") model
+            model.Bundle |> Option.iter Bundle.close
             env.Tabs.Opened dir
-            { model with Path = Some(Path.Combine(dir, name + ".fsx")); Project = Some dir }, Cmd.batch [ Cmd.ofMsg Save; Cmd.ofMsg FilesChanged ]
+            { carried with Bundle = None },
+            Cmd.batch [ Cmd.ofMsg Save; Cmd.ofMsg FilesChanged ]
         with e ->
             { model with Status = $"not saved: {e.Message}" }, Cmd.none
     | DiskChanged ->
