@@ -3698,6 +3698,11 @@ let breadcrumb (model: Model) : string list =
       | Some f -> f
       | None -> () ]
 
+/// Whether a view is being drawn into its controls now. A selection the drawing moves is the
+/// model's own, not one the user made: told back as a message, it would draw again, and two such
+/// moves queued together would go on answering each other.
+let mutable private drawing = false
+
 /// The window's view and the figure's side, which is drawn in the window's right column or, out
 /// in a window of its own, there.
 let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
@@ -3893,7 +3898,7 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
                                     ComboBox.tip "the figure shown"
                                     ComboBox.dataItems (model.Figures |> Array.map (fun f -> f.Name))
                                     ComboBox.selectedIndex model.Selected
-                                    ComboBox.onSelectedIndexChanged (fun i -> dispatch (Select i))
+                                    ComboBox.onSelectedIndexChanged (fun i -> if not drawing then dispatch (Select i))
                                 ]
                                 TextBlock.create [
                                     TextBlock.text model.ActionNote
@@ -4671,7 +4676,7 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
                                     match e.Source with
                                     | :? ListBox as l ->
                                         match l.SelectedItem with
-                                        | :? Gallery.Listed as listed when l.SelectedIndex <> (Gallery.shownIndex (scriptName model) model.Selected model.Gallery |> Option.defaultValue -1) ->
+                                        | :? Gallery.Listed as listed when not drawing && l.SelectedIndex <> (Gallery.shownIndex (scriptName model) model.Selected model.Gallery |> Option.defaultValue -1) ->
                                             dispatch (ShowEntry listed.Entry.Id)
                                         | _ -> ()
                                     | _ -> ()),
@@ -5772,8 +5777,14 @@ type Workspace(script: string, path: string option, language: LanguageService, t
         // figure is out.
         let setState (model: Model) (dispatch: Msg -> unit) =
             let main, side = views env model dispatch
-            (this :> IViewHost).Update(Some main)
-            (figureHost :> IViewHost).Update(if model.FigureWindow then Some side else None)
+            let outer = drawing
+            drawing <- true
+
+            try
+                (this :> IViewHost).Update(Some main)
+                (figureHost :> IViewHost).Update(if model.FigureWindow then Some side else None)
+            finally
+                drawing <- outer
 
         Program.mkProgram init step (views env)
         |> Program.withSetState setState

@@ -286,3 +286,42 @@ let ``the run made again after a stop adds no figures to the list`` () =
     Assert.Equal<string list>([ "1:decay"; "1:rise" ], names list)
     Assert.Equal(1, w.Model.Gallery.Run)
     window.Close()
+
+/// Six figures, each its own slope.
+let private many (prefix: string) =
+    "open Marey.UnitsOfMeasure\n"
+    + "let t = Array.init 20 (fun i -> float i * 0.1<s>)\n"
+    + String.concat "" [ for i in 0 .. 5 -> $"let {prefix}{i} = Chart.lineIn U.second U.metre t (t |> Array.map (fun t -> {i + 1}.0 * 1.0<m/s> * t))\n" ]
+
+/// The figure list and the figure's menu both show which figure is on screen. Two choices of
+/// figure waiting together (as a switch of script can leave them) once drew each other back in
+/// turn, and the window hung; each is now drawn once and the loop goes quiet.
+[<AvaloniaFact>]
+let ``two figure selections queued together settle`` () =
+    let dir = (Directory.CreateTempSubdirectory "tambour-selections").FullName
+    Project.makeWorkspace dir
+    let a = Path.Combine(dir, "a.fsx")
+    File.WriteAllText(a, many "fa")
+    let window = new Shell.MainWindow("", Some a)
+    window.Show()
+    let w = window.Active
+    let list () = window.GetVisualDescendants().OfType<ListBox>().Single(fun l -> l.Name = "figure list")
+    pumpUntil 60.0 "a's figures" (fun () -> (entries (list ())).Length = 6)
+    let mutable fired = false
+    let mutable count = 0
+    w.Updated.Add(fun msg ->
+        count <- count + 1
+        if count > 2000 then failwith "the selections never settle"
+        match msg with
+        | Shell.Msg.ToggleBottomTab _ when not fired ->
+            fired <- true
+            window.Post(Shell.Select 3)
+            window.Post(Shell.Select 4)
+        | _ -> ())
+    let before = count
+    window.Post(Shell.ToggleBottomTab 0)
+    Dispatcher.UIThread.RunJobs()
+    log $"messages after the two selections: {count - before}"
+    Assert.True(count - before < 50, $"{count - before} messages")
+    window.Ask <- fun _ -> System.Threading.Tasks.Task.FromResult Discard
+    window.Close()
