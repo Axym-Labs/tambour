@@ -217,6 +217,57 @@ let ``a script that does not compile keeps the figures, with its error where it 
         Assert.Contains("on purpose", thrown.Exception)
     }
 
+/// What a script meets while it runs is one of its problems, kind `runtime`, at the line of the
+/// script the stack trace leads back to: where the script threw, or where it called Marey when
+/// Marey threw. (The session optimises, so a small function of the script's is inlined and its
+/// throw is at the line that calls it.) A run that no longer meets it lists it no more.
+[<Fact>]
+let ``what a script meets while it runs is a problem at its line, gone once it runs cleanly`` () : Task =
+    task {
+        let workers = shared.Value
+        let! thrown, _ = run workers "let a = 1\nlet b = 2\nlet c: int = failwith \"on purpose\"\n"
+        Assert.False thrown.Ok
+        let d = Assert.Single(thrown.Diagnostics |> Array.filter Evaluation.isRuntime)
+        log $"{d}"
+        Assert.Equal("error", d.Severity)
+        Assert.Equal("on purpose", d.Message)
+        Assert.Equal(3, d.StartLine)
+
+        let! marey, _ = run workers "let a = 1\nlet ramp = Ramp.ofColors \"none\" ([]: Color list)\n"
+        Assert.False marey.Ok
+        let d = Assert.Single(marey.Diagnostics |> Array.filter Evaluation.isRuntime)
+        log $"{d}"
+        Assert.StartsWith("ArgumentException: Marey: a ramp needs at least one colour.", d.Message)
+        Assert.Equal(2, d.StartLine)
+
+        let! clean, _ = run workers "let a = 1\n"
+        Assert.True clean.Ok
+        Assert.Empty(clean.Diagnostics |> Array.filter Evaluation.isRuntime)
+    }
+
+/// A stack trace's place in the script: its deepest frame in the script, passing over Marey's
+/// and .NET's own; none where no frame is in it.
+[<Fact>]
+let ``a runtime problem's line is the script's deepest frame`` () =
+    let path = Path.Combine(Path.GetTempPath(), "analysis.fsx")
+
+    let trace =
+        String.concat
+            "\n"
+            [ "   at Marey.Ramp.ofColors(String name, IEnumerable`1 cs) in /src/Marey.Plot/Palette.fs:line 37"
+              $"   at FSI_0004.f() in {path}:line 7"
+              $"   at <StartupCode$FSI_0004>.$FSI_0004.main@() in {path}:line 9"
+              "   at System.RuntimeMethodHandle.InvokeMethod(Object target)" ]
+
+    Assert.Equal(Some 7, Evaluation.scriptLine path trace)
+    Assert.Equal(Some 7, Evaluation.scriptLine "analysis.fsx" trace)
+    Assert.Equal(None, Evaluation.scriptLine (Path.Combine(Path.GetTempPath(), "other.fsx")) trace)
+    Assert.Equal(None, Evaluation.scriptLine path null)
+
+    // Thrown nowhere in a script: no line, and the type of a wrapped exception's cause.
+    let d = Evaluation.runtimeDiagnostic path (Reflection.TargetInvocationException(InvalidOperationException "no data"))
+    Assert.Equal((Evaluation.RuntimeCode, 0, "InvalidOperationException: no data"), (d.Code, d.StartLine, d.Message))
+
 [<Fact>]
 let ``what a script prints arrives before its run is reported`` () : Task =
     task {

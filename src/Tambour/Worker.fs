@@ -248,7 +248,9 @@ type private Worker(send: Reply -> unit, flush: unit -> unit) =
                 try
                     Ok(Some(layOut selected (List.item selected run.Found)))
                 with e ->
-                    Error $"{(List.item selected run.Found).Name}: {e.Message}"
+                    let name = (List.item selected run.Found).Name
+                    let d = Evaluation.runtimeDiagnostic (if String.IsNullOrEmpty m.Path then "script.fsx" else m.Path) e
+                    Error($"{name}: {e.Message}", { d with Message = $"{name} did not lay out: {d.Message}" })
 
         let layout = clock.Elapsed.TotalMilliseconds
         clock.Restart()
@@ -264,9 +266,10 @@ type private Worker(send: Reply -> unit, flush: unit -> unit) =
               Encode = clock.Elapsed.TotalMilliseconds }
 
         match laidOut with
-        | Error message ->
-            // A figure that throws while it is laid out fails the run, as a script that throws does.
-            evaluated false (Some message) run.Diagnostics timings run.Prelude [||]
+        | Error(message, problem) ->
+            // A figure that throws while it is laid out fails the run, as a script that throws
+            // does, and is listed with the script's problems.
+            evaluated false (Some message) (Array.append run.Diagnostics [| problem |]) timings run.Prelude [||]
         | Ok next when run.Ok ->
             figures <- run.Found
             shown <- next

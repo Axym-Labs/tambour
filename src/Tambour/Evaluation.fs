@@ -49,6 +49,68 @@ let private diagnostic (d: FSharpDiagnostic) : Diagnostic =
       EndLine = d.EndLine
       EndColumn = d.EndColumn }
 
+// ---- What a script met while it ran ---------------------------------------------------------
+
+/// The code of a problem the script met while it ran, rather than one the compiler found: an
+/// exception the script or Marey threw, or a figure that would not lay out. Its severity is
+/// `error`, so it counts among the errors.
+[<Literal>]
+let RuntimeCode = "runtime"
+
+/// Whether a problem is one the script met while it ran.
+let isRuntime (d: Diagnostic) = d.Code = RuntimeCode
+
+/// A frame of a stack trace with its place: ` at … in <file>:line <n>`.
+let private framePlace = Regex(@"\sin (?<file>.+?):line (?<line>\d+)\s*$", RegexOptions.Multiline)
+
+/// The exception that says what went wrong: the one a reflective call or a type's initialiser
+/// wrapped, not the wrapper.
+let rec private cause (e: exn) =
+    match e with
+    | :? Reflection.TargetInvocationException
+    | :? TypeInitializationException
+    | :? AggregateException when not (isNull e.InnerException) -> cause e.InnerException
+    | _ -> e
+
+/// The line of the script the deepest frame of a stack trace in it is at, where any is: frames
+/// in Marey or .NET are passed over, to the line of the script that called them.
+let scriptLine (path: string) (stackTrace: string) : int option =
+    if String.IsNullOrEmpty stackTrace || String.IsNullOrEmpty path then
+        None
+    else
+        let full (p: string) = try Path.GetFullPath p with _ -> p
+        let script = full path
+        let name = Path.GetFileName path
+
+        framePlace.Matches stackTrace
+        |> Seq.tryFind (fun m ->
+            let file = m.Groups.["file"].Value.Trim()
+            String.Equals(full file, script, StringComparison.OrdinalIgnoreCase)
+            || (not (Path.IsPathRooted path) && String.Equals(Path.GetFileName file, name, StringComparison.OrdinalIgnoreCase)))
+        |> Option.map (fun m -> int m.Groups.["line"].Value)
+
+/// What a script met while it ran, as the Problems panel lists it: the exception's message, with
+/// its type where that says more than `Exception` does, at the line of the script its stack trace
+/// leads back to. Line 0 where the trace names no line of the script.
+let runtimeDiagnostic (path: string) (e: exn) : Diagnostic =
+    let e = cause e
+    let kind = e.GetType()
+
+    let message =
+        // `failwith`'s is a plain `Exception`, whose name adds nothing.
+        if kind = typeof<Exception> then e.Message
+        else $"{kind.Name}: {e.Message}"
+
+    let line = scriptLine path e.StackTrace |> Option.defaultValue 0
+
+    { Severity = "error"
+      Code = RuntimeCode
+      Message = shorten message
+      StartLine = line
+      StartColumn = 0
+      EndLine = line
+      EndColumn = 0 }
+
 // ---- #r "nuget: …" without an SDK -----------------------------------------------------------
 
 let private nugetReference = Regex(@"^[ \t]*#r[ \t]+""nuget:", RegexOptions.Multiline)
@@ -296,7 +358,17 @@ type Session(references: string seq) =
 
     let failedWith (diagnostics: FSharpDiagnostic[]) (e: exn option) (where: string) =
         let ds = diagnostics |> Array.map diagnostic |> Array.map (fun d -> { d with Message = $"{where}: {d.Message}" })
-        ds, e |> Option.map (fun e -> $"{where}: {e.Message}")
+        let compiled = ds |> Array.forall (fun d -> d.Severity <> "error")
+
+        // A prelude that compiled and threw: a problem met while running, at no line of the script.
+        let thrown =
+            match e with
+            | Some e when compiled ->
+                let d = runtimeDiagnostic null e
+                [| { d with Message = $"{where}: {d.Message}" } |]
+            | _ -> [||]
+
+        Array.append ds thrown, e |> Option.map (fun e -> $"{where}: {e.Message}")
 
     /// Brings the project's prelude up to date for a script beside it, which has its tables
     /// whether or not it loads it itself: evaluated and opened when its text changed, and otherwise
@@ -379,10 +451,18 @@ type Session(references: string seq) =
 
         // A script that does not compile also comes back as an exception, FSI's sentence that
         // the errors stopped it, which says nothing the diagnostics do not.
-        let exn =
+        let thrown =
             match result with
-            | Choice2Of2 e when compiled -> Some e.Message
+            | Choice2Of2 e when compiled -> Some e
             | _ -> None
+
+        let exn = thrown |> Option.map (fun e -> e.Message)
+
+        // What it met while it ran is listed with what the compiler found, at the script's line.
+        let diagnostics =
+            match thrown with
+            | Some e -> Array.append diagnostics [| runtimeDiagnostic path e |]
+            | None -> diagnostics
 
         let ok = compiled && (match result with Choice1Of2 _ -> true | Choice2Of2 _ -> false)
 

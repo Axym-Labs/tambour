@@ -890,7 +890,16 @@ let private appendOutput (model: Model) (text: string) =
     if all.Length > MaxOutput then all.Substring(all.Length - MaxOutput) else all
 
 let private diagnosticLine (d: Diagnostic) =
-    $"{d.StartLine}:{d.StartColumn + 1} {d.Severity} {d.Code}: {d.Message}"
+    if Evaluation.isRuntime d then
+        // Met while the script ran: at its line where the stack trace led back to one.
+        if d.StartLine > 0 then $"{d.StartLine} runtime error: {d.Message}" else $"runtime error: {d.Message}"
+    else
+        $"{d.StartLine}:{d.StartColumn + 1} {d.Severity} {d.Code}: {d.Message}"
+
+/// The Problems panel's list: what the language service finds in the script as it is typed, then
+/// what its last run met while it ran, which goes when a run no longer meets it.
+let problemsOf (model: Model) : Diagnostic[] =
+    Array.append model.Problems (model.Diagnostics |> Array.filter Evaluation.isRuntime)
 
 /// The export formats, and what their files are called.
 let exportFormats = [| "png"; "pdf"; "svg" |]
@@ -1523,7 +1532,11 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
                 match e.Ok, e.Exception with
                 | true, _ -> $"ran in {e.Timings.Evaluate:F0} ms"
                 | false, null -> "the script does not compile"
-                | false, ex -> $"the script threw: {ex}"
+                | false, _ ->
+                    // The exception itself is listed with the problems, at its line.
+                    match e.Diagnostics |> Array.tryFind Evaluation.isRuntime with
+                    | Some d when d.StartLine > 0 -> $"the script threw at line {d.StartLine}: see Problems"
+                    | _ -> "the script threw: see Problems"
 
             // A project from another Marey is run on this one, and what does not compile is said
             // to be that, rather than migrated.
@@ -2889,7 +2902,7 @@ let private problemView (look: Palette.Look) (dispatch: Msg -> unit) (all: Diagn
         Button.horizontalAlignment HorizontalAlignment.Stretch
         Button.horizontalContentAlignment HorizontalAlignment.Left
         Button.padding (Thickness(Tokens.Space.s2, Tokens.border))
-        Button.onClick ((fun _ -> dispatch (GoTo(d.StartLine, d.StartColumn))), SubPatchOptions.Always)
+        Button.onClick ((fun _ -> if d.StartLine > 0 then dispatch (GoTo(d.StartLine, d.StartColumn))), SubPatchOptions.Always)
         Button.onKeyDown (
             (fun e ->
                 if e.Key = Key.C && e.KeyModifiers = KeyModifiers.Control then
@@ -3896,8 +3909,9 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
             )
         ]
 
-    let errors = model.Problems |> Array.filter (fun d -> d.Severity = "error") |> Array.length
-    let warnings = model.Problems.Length - errors
+    let problems = problemsOf model
+    let errors = problems |> Array.filter (fun d -> d.Severity = "error") |> Array.length
+    let warnings = problems.Length - errors
 
     let statusText (text: string) (colour: Color) : IView =
         TextBlock.create [
@@ -4124,7 +4138,7 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
 
     let bottomHeader =
         paneHeader
-            [ paneTab "Problems" None (Some model.Problems.Length) (model.BottomTab = 0) (fun () -> dispatch (ShowBottom 0))
+            [ paneTab "Problems" None (Some problems.Length) (model.BottomTab = 0) (fun () -> dispatch (ShowBottom 0))
               paneTab "Output" None None (model.BottomTab = 1) (fun () -> dispatch (ShowBottom 1))
               paneTab "Variables" None (if model.Variables.Length > 0 then Some model.Variables.Length else None) (model.BottomTab = 2) (fun () -> dispatch (ShowBottom 2)) ]
             []
@@ -4227,16 +4241,16 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
             TabControl.onSelectedIndexChanged ((fun i -> if i >= 0 && i <> model.BottomTab then dispatch (ShowBottom i)), SubPatchOptions.Always)
             TabControl.viewItems [
                 TabItem.create [
-                    TabItem.header (if model.Problems.Length = 0 then "Problems" else $"Problems ({model.Problems.Length})")
+                    TabItem.header (if problems.Length = 0 then "Problems" else $"Problems ({problems.Length})")
                     TabItem.content (
                         ScrollViewer.create [
                             ScrollViewer.content (
                                 StackPanel.create [
                                     StackPanel.children [
-                                        if model.Problems.Length = 0 then
+                                        if problems.Length = 0 then
                                             TextBlock.create [ TextBlock.margin (Thickness Tokens.Space.s3); TextBlock.text "No problems in the script."; TextBlock.foreground (brush look.Dim) ]
-                                        for d in model.Problems do
-                                            problemView look dispatch model.Problems d
+                                        for d in problems do
+                                            problemView look dispatch problems d
                                     ]
                                 ]
                             )
