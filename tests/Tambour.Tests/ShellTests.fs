@@ -103,6 +103,38 @@ let ``the window runs its script on F5 and shows the figure with its control`` (
     row.ContextMenu.Close()
     window.Close()
 
+/// What the script met while it ran, here Marey refusing a ramp of no colours, is listed with
+/// the script's problems as a runtime error at the line that called Marey, counted with the
+/// errors, and gone once the script runs cleanly; the status bar only points to it.
+[<AvaloniaFact>]
+let ``a run's runtime error is listed with the problems at its line, until a clean run`` () =
+    let script = "let a = 1\nlet ramp = Ramp.ofColors \"none\" ([]: Color list)\n"
+    let window = new Shell.MainWindow(script)
+    window.Show()
+    pumpUntil 60.0 "the workers' start" (fun () -> window.Started.IsCompleted)
+
+    let texts () =
+        window.GetVisualDescendants().OfType<TextBlock>() |> Seq.map (fun t -> t.Text) |> Seq.filter (fun t -> not (isNull t)) |> List.ofSeq
+
+    let listed () = texts () |> List.filter (fun t -> t.Contains "runtime error")
+
+    window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
+    pumpUntil 30.0 "the runtime error listed" (fun () -> not (listed ()).IsEmpty)
+    let row = Assert.Single(listed ())
+    Assert.StartsWith("2 runtime error: ArgumentException: Marey: a ramp needs at least one colour.", row)
+    Assert.Contains("the script threw at line 2: see Problems", texts ())
+    Assert.Contains("1 error", texts ())
+    Assert.DoesNotContain(texts (), fun t -> t.Contains "the script threw: Marey")
+    window.CaptureRenderedFrame().Dispose()
+    save window "shell-runtime.png"
+
+    // Run cleanly, it is no longer listed.
+    let editor = window.GetVisualDescendants().OfType<ScriptEditor>().Single()
+    editor.Editor.Document.Text <- "let a = 1\n"
+    window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
+    pumpUntil 30.0 "the runtime error gone" (fun () -> (listed ()).IsEmpty)
+    window.Close()
+
 [<AvaloniaFact>]
 let ``an action writes the script, and the figure is run again`` () =
     let script =
