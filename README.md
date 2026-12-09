@@ -128,6 +128,21 @@ Windows. An open `.tambour` is unpacked into the cache (`~/.cache/tambour`,
 `%LOCALAPPDATA%\Tambour`) and written back to its file on every save, through a temporary file
 beside it, so a save cut short leaves the file as it was.
 
+A workspace's script also runs without the window, for figures and numbers to regenerate:
+
+```bash
+tambour --run paper.tambour                                   # the script in front; figures to .
+tambour --run paper.tambour --script analysis.fsx --out figs  # another script, figures to figs/
+tambour --run paper.tambour --format png,pdf,svg --size 1200x750
+```
+
+The tables are read with the same prelude, column types and units as in the app. What the script
+prints goes to stdout, and every figure it binds, as the figure list shows them, is written to
+`<out>/<binding>.png` (and `.pdf`, `.svg` as asked) with the workspace's export DPI and fonts.
+Diagnostics go to stderr, and the exit code is 1 when the script does not compile or throws. A
+`.tambour` is read into a directory of its own and never written, so a workspace open in Tambour
+runs too.
+
 ### On Linux
 
 Tambour comes as a tarball, `tambour-<version>-linux-x64.tar.gz`, and as an AppImage. The tarball
@@ -203,7 +218,8 @@ Three more checks run the app end to end, each exiting 0 when it holds:
 - `tambour --check-pane [--scaling 2]`: the figure pane against Marey's PNG export on both of its
   paint paths, and a million points from their bytes to the screen, timed only where the GPU
   renderer runs on a GPU;
-- `tambour --check-analysis <script>`: the language service, cold, to a script's first error;
+- `tambour --check-analysis-latency <script>` (once `--check-analysis`): a startup-timing check of
+  the language service, cold, to the first error of a script meant to have one;
 - `tambour --check-package`: a script opened, drawn, its unit error shown and taken back, an
   action applied and taken back, and a PNG exported that `renderPng` draws pixel for pixel.
 

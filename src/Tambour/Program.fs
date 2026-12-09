@@ -4,7 +4,34 @@ open System.Runtime.CompilerServices
 open Avalonia
 open Avalonia.Controls
 
-let private usage = "usage: tambour [<script or folder> | --self-check | --check-pane [--scaling <s>] | --check-analysis <script> | --check-package | --check-scaling | --register | --thumbnail <bundle> <png> [<size>] | --worker <socket> <app pid> | --analysis <socket> <app pid>]"
+let private usage = "usage: tambour [<script or folder> | --run <bundle or folder> [--script <name.fsx>] [--out <dir>] [--format png,pdf,svg] [--size <w>x<h>] | --self-check | --check-pane [--scaling <s>] | --check-analysis-latency <script> | --check-package | --check-scaling | --register | --thumbnail <bundle> <png> [<size>] | --worker <socket> <app pid> | --analysis <socket> <app pid>]"
+
+/// What `--help` says: the usage, and what each flag does.
+let private help =
+    String.concat
+        "\n"
+        [ usage
+          ""
+          "  <script or folder>             open a script, a workspace's folder or a .tambour file in the window"
+          "  --run <bundle or folder>       run a workspace's script without the window: its tables loaded as the app"
+          "                                 loads them, what it prints to stdout, each figure it binds written to"
+          "                                 <out>/<binding>.<format>; diagnostics on stderr, exit 1 if it fails"
+          "      --script <name.fsx>        the script to run (default: the one the workspace has in front)"
+          "      --out <dir>                where the figures go (default: the current directory)"
+          "      --format png,pdf,svg       the formats each figure is written in (default: png)"
+          "      --size <w>x<h>             the size figures are laid out at, in px (default: 800x500)"
+          "  --self-check                   check that the app starts and draws"
+          "  --check-pane [--scaling <s>]   check the figure pane's drawing"
+          "  --check-analysis-latency <script>"
+          "                                 a startup-timing self-check of the language service: how soon it reports"
+          "                                 the first error of a script meant to have one; it does not check an"
+          "                                 analysis (--check-analysis is the old name)"
+          "  --check-package                check an installed package's files"
+          "  --check-scaling                report each screen's scaling"
+          "  --register                     write the desktop entry, icon and file type"
+          "  --thumbnail <bundle> <png> [<size>]"
+          "                                 write a bundle's thumbnail, for a file manager"
+          "  --worker, --analysis           the app's own processes, which it starts" ]
 
 // Each role is its own method, kept out of `main`, so that starting one loads only what that role
 // touches: .NET loads an assembly when a method that names it is compiled, and the worker never
@@ -102,6 +129,15 @@ let private register () =
 let private checkAnalysis (script: string) = AnalysisCheck.run script
 
 [<MethodImpl(MethodImplOptions.NoInlining)>]
+let private run (args: string list) =
+    match Headless.parse args with
+    | Ok options -> Headless.run options
+    | Error why ->
+        eprintfn "tambour --run: %s" why
+        eprintfn "%s" usage
+        2
+
+[<MethodImpl(MethodImplOptions.NoInlining)>]
 let private analysis (socket: string) (app: int) = Analysis.run socket app
 
 [<System.Runtime.InteropServices.DllImport("kernel32.dll")>]
@@ -129,8 +165,9 @@ let main argv =
     | [||] -> window None
     | [| path |] when not (path.StartsWith "-") -> window (Some path)
     | [| "--self-check" |] -> selfCheck ()
+    | args when args.[0] = "--run" -> run (List.ofArray args.[1..])
     | [| "--check-pane" |] -> checkPane None
-    | [| "--check-analysis"; script |] -> checkAnalysis script
+    | [| ("--check-analysis-latency" | "--check-analysis"); script |] -> checkAnalysis script
     | [| "--check-package" |] -> checkPackage ()
     | [| "--check-scaling" |] -> checkScaling ()
     | [| "--register" |] -> register ()
@@ -141,7 +178,7 @@ let main argv =
     | [| "--worker"; socket; app |] when fst (System.Int32.TryParse app) -> worker socket (int app)
     | [| "--analysis"; socket; app |] when fst (System.Int32.TryParse app) -> analysis socket (int app)
     | [| "--help" | "-h" |] ->
-        printfn "%s" usage
+        printfn "%s" help
         0
     | _ ->
         eprintfn "%s" usage

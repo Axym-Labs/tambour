@@ -140,7 +140,7 @@ jobs:
 
       - name: The unit error, with no .NET
         timeout-minutes: 3
-        run: tools/no-dotnet.sh artifacts/publish/linux-x64/tambour --check-analysis tests/Tambour.Tests/scripts/unit-error.fsx
+        run: tools/no-dotnet.sh artifacts/publish/linux-x64/tambour --check-analysis-latency tests/Tambour.Tests/scripts/unit-error.fsx
 
   # The packages, on a version tag or by hand: a tarball and an AppImage for Linux, a zip for
   # Windows, kept as the run's artifacts, which a tag's release below carries. The Linux tarball, unpacked

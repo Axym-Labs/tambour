@@ -3,7 +3,7 @@
 # directory over every place .NET installs, the user's NuGet cache hidden, and no network. A
 # self-contained publish of Tambour runs in it; anything that reaches for an SDK fails.
 #
-#   tools/no-dotnet.sh artifacts/publish/linux-x64/tambour --check-analysis tests/.../unit-error.fsx
+#   tools/no-dotnet.sh artifacts/publish/linux-x64/tambour --check-analysis-latency tests/.../unit-error.fsx
 set -euo pipefail
 
 if ! command -v bwrap >/dev/null; then

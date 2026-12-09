@@ -1,5 +1,6 @@
-/// `tambour --check-analysis <script>`: starts the language service cold, as the app does on
-/// opening a script, and reports how long the script's first error took. The exit code is 0 when
+/// `tambour --check-analysis-latency <script>` (once `--check-analysis`, still taken): a startup-
+/// timing self-check, not a check of an analysis. It starts the language service cold, as the app
+/// does on opening a script, and reports how long the script's first error took. The exit code is 0 when
 /// an error arrived within 3 s. Run in a sandbox with no .NET (`tools/no-dotnet.sh`), it is what
 /// shows the editor needs no SDK.
 module Tambour.AnalysisCheck
