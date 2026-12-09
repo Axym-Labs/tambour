@@ -108,6 +108,29 @@ let explainNuget (text: string) (sdk: bool) (ok: bool) (diagnostics: Diagnostic[
                  EndLine = line
                  EndColumn = lineText.Length } |]
 
+/// What every script may take for granted.
+let prelude =
+    "open Marey\nopen Microsoft.FSharp.Data.UnitSystems.SI.UnitSymbols\n"
+
+/// A figure as the bytes of an export: `png` and `pdf` drawn by Skia with the workspace's Skia
+/// settings, measured as Skia measures them; `svg` as Marey writes it. Every export takes this
+/// path, the app's through the worker and `tambour --run`'s.
+let render (skia: SkiaSettings) (format: string) (extent: Extent<px>) (figure: Figure) : Result<byte[], string> =
+    let skiaScene () =
+        use skiaMeasurer = new SkiaTextMeasurer(dpi = skia.Dpi * 1.0<px / mm>, fontFiles = List.ofArray skia.FontFiles)
+        Chart.toSceneWith skiaMeasurer extent figure
+
+    let options () =
+        { SkiaOptions.Default with
+            Dpi = skia.Dpi * 1.0<px / mm>
+            FontFiles = List.ofArray skia.FontFiles }
+
+    match format with
+    | "png" -> Ok(SkiaBackend.renderPngWith (options ()) extent (skiaScene ()))
+    | "pdf" -> Ok(SkiaBackend.renderPdfWith (options ()) extent (skiaScene ()))
+    | "svg" -> Ok(Text.Encoding.UTF8.GetBytes(SvgBackend.render extent (Chart.toScene extent figure)))
+    | other -> Error $"no export writes {other}; png, pdf and svg do"
+
 // ---- The session ----------------------------------------------------------------------------
 
 /// The script the worker runs once after the prelude, so that the first script the user runs

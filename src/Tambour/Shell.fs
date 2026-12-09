@@ -204,8 +204,7 @@ let fall =
 """
 
 /// What every script may take for granted.
-let prelude =
-    "open Marey\nopen Microsoft.FSharp.Data.UnitSystems.SI.UnitSymbols\n"
+let prelude = Evaluation.prelude
 
 /// What a workspace asks of the window that holds it, whose tabs are workspaces.
 type Tabs =

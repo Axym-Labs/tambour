@@ -183,6 +183,16 @@ let private unpackInto (file: string) (dir: string) =
                 Directory.CreateDirectory(Path.GetDirectoryName target) |> ignore
                 entry.ExtractToFile(target, true)
 
+/// A copy of a bundle's workspace, unpacked into a directory of its own and never written back: for
+/// `tambour --run`, which reads a bundle whether or not a Tambour has it open.
+let unpack (file: string) (dir: string) : Result<unit, string> =
+    try
+        Directory.CreateDirectory dir |> ignore
+        unpackInto (Path.GetFullPath file) dir
+        Ok()
+    with e ->
+        Error e.Message
+
 /// The bundles this process has open: each one's cache and the lock held on it.
 let private held = Dictionary<string, string * FileStream>()
 

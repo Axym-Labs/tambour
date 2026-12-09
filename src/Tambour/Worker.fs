@@ -337,23 +337,9 @@ type private Worker(send: Reply -> unit, flush: unit -> unit) =
             let extent: Extent<px> = { Width = m.Width * 1.0<px>; Height = m.Height * 1.0<px> }
             let figure = Live.view s.Live s.State
 
-            let skiaScene () =
-                use skiaMeasurer = new SkiaTextMeasurer(dpi = skia.Dpi * 1.0<px / mm>, fontFiles = List.ofArray skia.FontFiles)
-                Chart.toSceneWith skiaMeasurer extent figure
-
-            let options () =
-                { SkiaOptions.Default with
-                    Dpi = skia.Dpi * 1.0<px / mm>
-                    FontFiles = List.ofArray skia.FontFiles }
-
-            let exported bytes =
-                send (Reply.Exported { Figure = s.Index; Width = m.Width; Height = m.Height; Bytes = bytes })
-
-            match m.Format with
-            | "png" -> exported (SkiaBackend.renderPngWith (options ()) extent (skiaScene ()))
-            | "pdf" -> exported (SkiaBackend.renderPdfWith (options ()) extent (skiaScene ()))
-            | "svg" -> exported (Encoding.UTF8.GetBytes(SvgBackend.render extent (Chart.toScene extent figure)))
-            | other -> send (Reply.Failed $"no export writes {other}; png, pdf and svg do")
+            match Evaluation.render skia m.Format extent figure with
+            | Ok bytes -> send (Reply.Exported { Figure = s.Index; Width = m.Width; Height = m.Height; Bytes = bytes })
+            | Error why -> send (Reply.Failed why)
 
     /// Points read back as data on the plot each falls in, or placed from data on the figure's
     /// first plot, through the panels as the figure on screen is laid out.
