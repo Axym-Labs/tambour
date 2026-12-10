@@ -70,6 +70,12 @@ Ctrl+Z takes back each in turn.
 name, its type with its units (`float<m/s ^ 2>`), and its value on one line. A click goes to the
 `let` that binds it.
 
+**Other libraries' values.** A value from a library that describes its own display through
+[RichDisplay](https://github.com/Axym-Labs/richdisplay) (a matrix, a fit result) gets an eye
+button in the Variables tab, which shows it on the figure's side as its library draws it: SVG,
+PNG or text, fitted or at its own size, until Escape or *Live figure*. Tambour's own tables show
+this way in a notebook. HTML displays wait for RichDisplay's first published release.
+
 **Tables.** A table is a grid of typed columns, each with a name and a unit, imported from CSV or
 Arrow or typed in. A drag selects a block of cells and Ctrl+drag adds more, which Delete empties
 at once; on whole rows already empty, Delete removes them. Selecting two columns and pressing
@@ -239,6 +245,9 @@ tools/no-dotnet.sh path/to/tambour-<version>-linux-x64/tambour --check-package
 CI builds the same packages on a run by hand and on a tag `v<version>`, and checks the tarball
 and the AppImage end to end. A tag's run, once every job holds, opens a draft GitHub Release with
 the packages and their `SHA256SUMS`; a tag with a suffix (`v1.0.0-rc.1`) makes a prerelease.
+
+Not before RichDisplay 0.1.0 is on nuget.org: until then it comes from a local feed that
+`nuget.config` names, which only its author's machine has.
 
 [Third-party notices](THIRD-PARTY-NOTICES.md) list what a package carries and under which licences.
 

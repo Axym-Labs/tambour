@@ -21,6 +21,10 @@ given.
 | Avalonia.FuncUI, Avalonia.FuncUI.Elmish | 2.0.0 | MIT | https://github.com/fsprojects/Avalonia.FuncUI |
 | Elmish | 5.0.2 | Apache-2.0 | https://github.com/elmish/elmish |
 | Apache.Arrow, Apache.Arrow.Scalars | 23.0.0 | Apache-2.0 | https://github.com/apache/arrow-dotnet |
+| RichDisplay (a local pre-release until 0.1.0 is on nuget.org) | 0.1.0 | MIT | https://github.com/Axym-Labs/richdisplay |
+| Svg.Skia, Svg.Model, Svg.SceneGraph, Svg.Animation, ShimSkiaSharp | 5.2.3 | MIT | https://github.com/wieslawsoltes/Svg.Skia |
+| Svg.Custom, the SVG document model of SVG.NET that Svg.Skia carries | 5.2.3 | MS-PL | https://github.com/wieslawsoltes/Svg.Skia |
+| ExCSS | 4.3.1 | MIT | https://github.com/TylerBrinks/ExCSS |
 | SkiaSharp, SkiaSharp.HarfBuzz, and Skia | 4.151.1 | MIT; Skia BSD-3-Clause | https://github.com/mono/SkiaSharp |
 | HarfBuzzSharp, and HarfBuzz | 14.2.1.1 | MIT; HarfBuzz "Old MIT" | https://github.com/mono/SkiaSharp |
 | Silk.NET (Core, GLFW, Maths, OpenGL, Windowing) | 2.23.0 | MIT | https://github.com/dotnet/Silk.NET |
