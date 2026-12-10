@@ -585,3 +585,73 @@ let ``the variables tab lists the run's values and goes to their bindings`` () =
     | None -> failwith "no place to go to"
 
     window.Close()
+
+/// A value another library shows, through RichDisplay: the variables tab offers it, and it takes
+/// the figure's place until the live figure is asked for again.
+[<AvaloniaFact>]
+let ``a value its library draws is shown on the figure's side from the variables tab`` () =
+    let fixture = Path.Combine(AppContext.BaseDirectory, "Tambour.DisplayFixture.dll").Replace("\\", "/")
+
+    let script =
+        $"#r \"{fixture}\"\n"
+        + "open Marey.UnitsOfMeasure\n"
+        + "open Tambour.DisplayFixture\n"
+        + "let gauge = Gauge 0.6\n"
+        + "let palette = { Colours = [| \"#1b9e77\"; \"#d95f02\"; \"#7570b3\" |] }\n"
+        + "let runs: Tambour.Data.Table = { Name = \"runs\"; Columns = [ { Name = \"t\"; Unit = \"s\"; Values = Tambour.Data.Floats [| 0.0; 0.5 |]; Uncertainty = None } ] }\n"
+        + "let t = Array.init 50 (fun i -> float i * 0.1<s>)\n"
+        + "let fig = Chart.lineIn U.second U.metre t (t |> Array.map (fun t -> 0.5 * 9.81<m/s^2> * t * t))\n"
+
+    let window = new Shell.MainWindow(script)
+    window.Width <- 1280.0
+    window.Height <- 800.0
+    window.Show()
+    let editor = window.GetVisualDescendants().OfType<ScriptEditor>().Single()
+    let mutable checkedOnce = false
+    editor.ProblemsChanged.Add(fun _ -> checkedOnce <- true)
+    pumpUntil 60.0 "the workers' start" (fun () -> window.Started.IsCompleted)
+    let w = window.Workspaces.[0]
+    window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
+    pumpUntil 60.0 "the run's displays" (fun () -> w.Model.Displays.Length = 3)
+    Assert.Equal<string list>([ "gauge"; "palette"; "runs" ], w.Model.Displays |> Array.map (fun d -> d.Name) |> List.ofArray)
+    window.Post(Shell.ShowBottom 2)
+
+    let eye name () =
+        window.GetVisualDescendants().OfType<Button>()
+        |> Seq.tryFind (fun b -> string (ToolTip.GetTip b) = $"Show {name} as its library draws it" && b.IsEffectivelyVisible)
+
+    pumpUntil 5.0 "the eye on a row" (fun () -> window.CaptureRenderedFrame().Dispose(); (eye "palette" ()).IsSome)
+    // Only values a library shows have one: not the figure, not a plain array.
+    Assert.True((eye "t" ()).IsNone)
+    Assert.True((eye "fig" ()).IsNone)
+
+    let pane = window.GetVisualDescendants().OfType<FigurePane>().Single()
+    (eye "palette" ()).Value.RaiseEvent(Avalonia.Interactivity.RoutedEventArgs Button.ClickEvent)
+    Dispatcher.UIThread.RunJobs()
+    Assert.Equal(Some "palette", w.Model.Displaying)
+
+    let shown () =
+        window.GetVisualDescendants().OfType<Image>() |> Seq.tryFind (fun i -> i.Name = "value display" && i.IsEffectivelyVisible)
+
+    pumpUntil 5.0 "the value's picture" (fun () -> window.CaptureRenderedFrame().Dispose(); (shown ()).IsSome)
+    Assert.False(pane.IsEffectivelyVisible)
+    Assert.True(window.GetVisualDescendants().OfType<TextBlock>().Any(fun t -> t.Text = "palette : Swatch, as its library shows it"))
+    // The language service has RichDisplay as the worker does: a library's type that implements it checks.
+    pumpUntil 60.0 "the editor's check" (fun () -> checkedOnce)
+    Assert.Empty(editor.Problems |> Array.filter (fun d -> d.Severity = "error"))
+    save window "value-svg.png"
+
+    // A table, which takes no HTML here yet, shows as its text.
+    window.Post(Shell.ShowValue "runs")
+    pumpUntil 5.0 "the table's text" (fun () ->
+        window.CaptureRenderedFrame().Dispose()
+        window.GetVisualDescendants().OfType<TextBox>().Any(fun t -> t.Name = "value display" && t.IsEffectivelyVisible && t.Text.StartsWith "runs: 1 column, 2 rows"))
+    save window "value-text.png"
+
+    // Escape goes back to the live figure.
+    window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null)
+    Dispatcher.UIThread.RunJobs()
+    Assert.Equal(None, w.Model.Displaying)
+    window.CaptureRenderedFrame().Dispose()
+    Assert.True(pane.IsEffectivelyVisible)
+    window.Close()

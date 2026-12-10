@@ -3432,7 +3432,7 @@ let commands: Command list =
       c "_Edit" "Go _back" "Alt+Left" [ "Ctrl+Alt+Left" ] GoBack (fun m -> not m.Back.IsEmpty)
       c "_Edit" "_Preferences…" "Ctrl+OemComma" [] OpenPreferences always
       c "_Run" "_Run" "F5" [ "Ctrl+Enter"; "Shift+F10"; "Ctrl+F5" ] Run always
-      c "_Run" "_Cancel" "Escape" [ "Ctrl+F2" ] Cancel (fun m -> m.Running || m.Exporting.IsSome || m.FullView)
+      c "_Run" "_Cancel" "Escape" [ "Ctrl+F2" ] Cancel (fun m -> m.Running || m.Exporting.IsSome || m.FullView || m.Displaying.IsSome)
       c "F_igure" "_Previous figure" "" [] (StepEntry -1) (fun m -> not m.Gallery.Entries.IsEmpty)
       c "F_igure" "_Next figure" "" [] (StepEntry 1) (fun m -> not m.Gallery.Entries.IsEmpty)
       c "F_igure" "_Save figure image…" "" [] (SaveImage None) (fun m -> m.Gallery.Viewing.IsSome || not (isNull m.Picture))
