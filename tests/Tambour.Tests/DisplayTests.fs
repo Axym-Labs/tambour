@@ -78,3 +78,35 @@ let ``an empty table still shows`` () =
     let b = bundleOf empty [||]
     Assert.Equal("none: 0 columns, 0 rows", b.GetText MimeTypes.Plain)
     Assert.Contains("<caption>none (0 columns, 0 rows)</caption>", b.GetText MimeTypes.Html)
+
+// ---- The app's side: what the worker sent, made ready to show ----------------------------------
+
+let private sent (mime: string) (bytes: byte[]) : Tambour.Protocol.Displayed = { Name = "v"; Mime = mime; Bytes = bytes }
+
+[<Fact>]
+let ``an SVG is drawn to a PNG at the window's scaling, sized in the pane's units`` () =
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"60\"><rect width=\"120\" height=\"60\" fill=\"#c00\"/></svg>"
+    let s = Tambour.Displays.shown 2.0 (sent "image/svg+xml" (Text.Encoding.UTF8.GetBytes svg))
+    Assert.NotNull s.Png
+    Assert.Equal((120.0, 60.0), (s.Width, s.Height))
+    use bitmap = SkiaSharp.SKBitmap.Decode s.Png
+    Assert.Equal((240, 120), (bitmap.Width, bitmap.Height))
+    Assert.Equal(SkiaSharp.SKColor(0xCCuy, 0uy, 0uy), bitmap.GetPixel(100, 50))
+
+[<Fact>]
+let ``an SVG that does not draw, and text, are shown as text`` () =
+    let broken = Tambour.Displays.shown 1.0 (sent "image/svg+xml" "<svg"B)
+    Assert.Null broken.Png
+    Assert.StartsWith("The SVG v displays as did not draw", broken.Text)
+
+    let text = Tambour.Displays.shown 1.0 (sent "text/plain" (Text.Encoding.UTF8.GetBytes "µ ok"))
+    Assert.Null text.Png
+    Assert.Equal("µ ok", text.Text)
+
+[<Fact>]
+let ``a value sent again takes its old place`` () =
+    let a = Tambour.Displays.shown 1.0 (sent "text/plain" "a"B)
+    let b = { a with Name = "w" }
+    let a2 = { a with Text = "again" }
+    let all = [||] |> Tambour.Displays.add a |> Tambour.Displays.add b |> Tambour.Displays.add a2
+    Assert.Equal<string list>([ "again"; "a" ], all |> Array.map (fun s -> s.Text) |> List.ofArray)
