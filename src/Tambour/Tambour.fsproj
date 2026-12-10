@@ -89,6 +89,8 @@
     <PackageReference Include="Elmish" />
     <PackageReference Include="SkiaSharp" />
     <PackageReference Include="HarfBuzzSharp" />
+    <PackageReference Include="RichDisplay" />
+    <PackageReference Include="Svg.Skia" />
   </ItemGroup>
 
 
