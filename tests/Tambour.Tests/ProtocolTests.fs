@@ -70,7 +70,10 @@ let replies: obj[] list =
       Reply.Failed "no"
       Reply.Picked { Figure = 1; Values = [| 0.5; nan |] }
       Reply.Placed { Figure = 0; Values = [| 10.0; 20.0 |] }
-      Reply.Snapshot { Figure = 2; Width = 640.0; Height = 400.0; Bytes = Array.init 70 byte } ]
+      Reply.Snapshot { Figure = 2; Width = 640.0; Height = 400.0; Bytes = Array.init 70 byte }
+      Reply.Displayed { Name = "m λ"; Mime = "image/svg+xml"; Bytes = System.Text.Encoding.UTF8.GetBytes "<svg>µ</svg>" }
+      Reply.Displayed { Name = "p"; Mime = "image/png"; Bytes = Array.init 300 byte }
+      Reply.Displayed { Name = "e"; Mime = "text/plain"; Bytes = [||] } ]
     |> List.map (fun r -> [| box r |])
 
 // Structural equality would hold even for a codec that dropped a NaN, so the JSON form of each
@@ -114,3 +117,12 @@ let ``frames come back in order, and the stream's end is told from a cut frame``
 let ``a frame with a length out of range is refused`` () =
     use stream = new MemoryStream([| 0xFFuy; 0xFFuy; 0xFFuy; 0x7Fuy; 0uy |])
     Assert.Throws<ProtocolException>(fun () -> Framing.read stream |> ignore) |> ignore
+
+[<Fact>]
+let ``a display whose lengths overrun its message is refused`` () =
+    let whole = Codec.encodeReply (Reply.Displayed { Name = "name"; Mime = "text/plain"; Bytes = [| 1uy |] })
+    Assert.Throws<ProtocolException>(fun () -> Codec.decodeReply whole.[.. 10] |> ignore) |> ignore
+    Assert.Throws<ProtocolException>(fun () -> Codec.decodeReply whole.[.. 5] |> ignore) |> ignore
+    let negative = Array.copy whole
+    negative.[4] <- 0xFFuy
+    Assert.Throws<ProtocolException>(fun () -> Codec.decodeReply negative |> ignore) |> ignore

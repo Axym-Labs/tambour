@@ -113,6 +113,18 @@ module Codec =
         | Reply.Picked m -> tagged 73uy m
         | Reply.Placed m -> tagged 74uy m
         | Reply.Snapshot f -> binary 75uy f
+        | Reply.Displayed d ->
+            // Binary: the name's and the MIME type's lengths (four bytes each) and UTF-8, then the bytes.
+            let name = Text.Encoding.UTF8.GetBytes d.Name
+            let mime = Text.Encoding.UTF8.GetBytes d.Mime
+            let bytes = Array.zeroCreate (9 + name.Length + mime.Length + d.Bytes.Length)
+            bytes.[0] <- 76uy
+            BinaryPrimitives.WriteInt32LittleEndian(Span(bytes, 1, 4), name.Length)
+            BinaryPrimitives.WriteInt32LittleEndian(Span(bytes, 5, 4), mime.Length)
+            Buffer.BlockCopy(name, 0, bytes, 9, name.Length)
+            Buffer.BlockCopy(mime, 0, bytes, 9 + name.Length, mime.Length)
+            Buffer.BlockCopy(d.Bytes, 0, bytes, 9 + name.Length + mime.Length, d.Bytes.Length)
+            bytes
 
     let decodeReply (bytes: byte[]) : Reply =
         nonEmpty bytes
@@ -130,6 +142,16 @@ module Codec =
         | 73uy -> Reply.Picked(body bytes)
         | 74uy -> Reply.Placed(body bytes)
         | 75uy -> Reply.Snapshot(frame bytes)
+        | 76uy ->
+            if bytes.Length < 9 then raise (ProtocolException "a display message too short for its name")
+            let n = BinaryPrimitives.ReadInt32LittleEndian(ReadOnlySpan(bytes, 1, 4))
+            let m = BinaryPrimitives.ReadInt32LittleEndian(ReadOnlySpan(bytes, 5, 4))
+            if n < 0 || m < 0 || 9L + int64 n + int64 m > int64 bytes.Length then
+                raise (ProtocolException $"a display's name of {n} bytes and MIME type of {m}")
+            Reply.Displayed
+                { Name = Text.Encoding.UTF8.GetString(bytes, 9, n)
+                  Mime = Text.Encoding.UTF8.GetString(bytes, 9 + n, m)
+                  Bytes = bytes.[9 + n + m ..] }
         | tag -> raise (ProtocolException $"no reply has the tag {tag}")
 
     // The language service's requests from 16, its replies from 96.
