@@ -615,3 +615,61 @@ let ``a run lists the values its script binds, typed with their units and writte
         Assert.False failed.Ok
         Assert.Empty failed.Variables
     }
+
+/// Another library's assembly, built beside the tests: a session reference, as a workspace's would be.
+let private fixture = Path.Combine(AppContext.BaseDirectory, "Tambour.DisplayFixture.dll")
+
+[<Fact>]
+let ``a value another library shows arrives as its display, after the run, and a figure or a plain value does not`` () : Task =
+    task {
+        use workers = started (new Workers(command, { init with References = [| fixture |] }))
+
+        let script =
+            "open RichDisplay\n"
+            + "open Tambour.DisplayFixture\n"
+            + "type Dial(v: float) =\n"
+            + "    interface IRichDisplay with\n"
+            + "        member _.ToMimeBundle(_) = MimeBundle.Builder().Bytes(MimeTypes.Png, [| 137uy; 80uy; 78uy; 71uy |]).Text(MimeTypes.Plain, \"turned\").Build()\n"
+            + "let gauge = Gauge 0.5\n"
+            + "let plain = {| A = 1 |}\n"
+            + "let swatch = { Colours = [| \"red\"; \"#00f\" |] }\n"
+            + "let n = 42\n"
+            + "let note = { Text = \"hi <there>\" }\n"
+            + "let dial = Dial 1.0\n"
+            + "let table: Tambour.Data.Table = { Name = \"runs\"; Columns = [] }\n"
+            + "let fig = Chart.lineIn U.second U.metre [| 1.0<s>; 2.0<s> |] [| 3.0<m>; 4.0<m> |]\n"
+
+        let! e, first = run workers script
+        Assert.True(e.Ok, sprintf "%A" e)
+        let! _, rest = until workers 30.0 scene
+        let seen = first @ rest
+
+        let displays = seen |> List.choose (function Reply.Displayed d -> Some d | _ -> None)
+        let text (d: Displayed) = Text.Encoding.UTF8.GetString d.Bytes
+
+        Assert.Equal<(string * string) list>(
+            [ "gauge", "image/svg+xml"; "swatch", "image/svg+xml"; "note", "text/plain"; "dial", "image/png"; "table", "text/plain" ],
+            displays |> List.map (fun d -> d.Name, d.Mime)
+        )
+
+        let d name = displays |> List.find (fun d -> d.Name = name)
+        // Through IRichDisplay on a library's type, and on one the script defines.
+        Assert.Contains("stroke=\"#c00\"", text (d "gauge"))
+        Assert.Equal<byte[]>([| 137uy; 80uy; 78uy; 71uy |], (d "dial").Bytes)
+        // Through formatters the library's assembly declares; HTML is not taken, so the text is.
+        Assert.Contains("fill=\"#00f\"", text (d "swatch"))
+        Assert.Equal("note: hi <there>", text (d "note"))
+        // Tambour's own table, as text.
+        Assert.Equal("runs: 0 columns, 0 rows", text (d "table"))
+
+        // Every display comes after the run is reported, and before its figure.
+        let index (pick: Reply -> bool) = seen |> List.findIndex pick
+        let evaluatedAt = index (function Reply.Evaluated _ -> true | _ -> false)
+        let sceneAt = index (function Reply.Scene _ -> true | _ -> false)
+        Assert.All(displays, fun d -> Assert.InRange(index (fun r -> r = Reply.Displayed d), evaluatedAt + 1, sceneAt - 1))
+
+        // A run that fails sends none.
+        let! failed, after = run workers "let broken : int = \"text\"\n"
+        Assert.False failed.Ok
+        Assert.DoesNotContain(after, fun r -> match r with Reply.Displayed _ -> true | _ -> false)
+    }

@@ -7,5 +7,6 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Tambour.Tests/Tambour.Tests.fsproj" />
+    <Project Path="tests/Tambour.DisplayFixture/Tambour.DisplayFixture.fsproj" />
   </Folder>
 </Solution>

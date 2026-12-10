@@ -275,6 +275,9 @@ type private Worker(send: Reply -> unit, flush: unit -> unit) =
             shown <- next
             evaluated true None run.Diagnostics timings run.Prelude run.Variables
 
+            for d in run.Displays do
+                send (Reply.Displayed d)
+
             match next, scene with
             | Some s, Some bytes ->
                 send (Reply.Controls(controlsOf s.Index s.Live s.State))

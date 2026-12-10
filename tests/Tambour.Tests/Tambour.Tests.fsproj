@@ -48,6 +48,8 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Tambour/Tambour.fsproj" />
     <ProjectReference Include="../../src/Tambour.Data/Tambour.Data.fsproj" />
+    <!-- Not referenced by the tests' code: built beside them for a worker's script to reference. -->
+    <ProjectReference Include="../Tambour.DisplayFixture/Tambour.DisplayFixture.fsproj" />
   </ItemGroup>
 
   <ItemGroup>

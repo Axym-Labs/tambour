@@ -27,6 +27,8 @@ type Run =
       Prelude: bool
       /// The values the script binds, as the variables tab shows them.
       Variables: VariableInfo[]
+      /// Those of them another library shows, through RichDisplay, in the same order.
+      Displays: Displayed[]
       Elapsed: TimeSpan }
 
 /// The path F# spells a unit of the SI by, which a reader does not need: `float<m>` rather than
@@ -275,6 +277,70 @@ let private asLive (name: string) (value: obj) : Live option =
         Budgets.figure name (unbox<Uncertain<1>> v) |> Option.map (Control.constant >> Live.ofControl)
     | _ -> None
 
+/// A bound value that is neither a figure nor a value with its uncertainty, shown as its library
+/// says through RichDisplay: Tambour as a RichDisplay host. Resolved by name, as the spec has every
+/// host do, though the session shares the app's copy of RichDisplay and a type test would work.
+module Displays =
+
+    open RichDisplay
+
+    /// What the app's pane shows, most preferred first. HTML waits for RichDisplay's first
+    /// published release, when the pane gains it.
+    let accepts: string[] = [| MimeTypes.Svg; MimeTypes.Png; MimeTypes.Plain |]
+
+    let private context = DisplayContext(accepts, Nullable(), Nullable(), null)
+
+    /// Whether a value takes Tambour's own path: a figure, a live one, or a value with its
+    /// uncertainty, which shows as its budget.
+    let ownPath (value: obj) =
+        match value with
+        | :? Figure
+        | :? Live -> true
+        | v -> not (isNull v) && v.GetType() = typeof<Uncertain<1>>
+
+    /// Whether a bundle says nothing `ToString` does not: the resolver's last route, which every
+    /// value has, so it is no display of the library's.
+    let private onlyToString (value: obj) (bundle: MimeBundle) =
+        bundle.Count = 1
+        && (match bundle.GetText MimeTypes.Plain with
+            | null -> false
+            | text -> text = (try value.ToString() with _ -> null))
+
+    /// The display of a bound value, as the pane takes it, or none: a value of Tambour's own path,
+    /// one nothing resolves, one that resolves to its `ToString` alone, or one whose library offers
+    /// nothing the pane shows.
+    let resolve (name: string) (value: obj) : Displayed option =
+        if isNull value || ownPath value then
+            None
+        else
+            match Hosting.Resolve(value, context) with
+            | null -> None
+            | bundle when onlyToString value bundle -> None
+            | bundle ->
+                let picked = Hosting.Pick(bundle, accepts)
+
+                if not picked.HasValue then
+                    None
+                else
+                    match picked.Value.Value with
+                    | :? string as text -> Some { Name = name; Mime = picked.Value.Key; Bytes = Text.Encoding.UTF8.GetBytes text }
+                    | :? (byte[]) as bytes -> Some { Name = name; Mime = picked.Value.Key; Bytes = bytes }
+                    | _ -> None
+
+    /// Reads the formatters an assembly the session references declares, once each, as the spec
+    /// asks of a host before it resolves: those of the references loaded by now. One not loaded
+    /// yet is read when a later run has loaded it; `Resolve` reads every loaded assembly anyway.
+    type Scanner(references: string seq) =
+        let pending = Collections.Generic.HashSet<string>(references |> Seq.map Path.GetFullPath, StringComparer.Ordinal)
+
+        member _.Scan() =
+            if pending.Count > 0 then
+                for a in AppDomain.CurrentDomain.GetAssemblies() do
+                    let at = try (if a.IsDynamic then "" else a.Location) with _ -> ""
+
+                    if at <> "" && pending.Remove(Path.GetFullPath at) then
+                        try Hosting.Scan a |> ignore with _ -> ()
+
 /// A script's `#load "prelude.fsx"`, the project's generated prelude.
 let private preludeLoad = Regex(@"^[ \t]*#load[ \t]+""prelude\.fsx""[ \t]*\r?$", RegexOptions.Multiline)
 
@@ -294,7 +360,12 @@ type Session(references: string seq) =
     let marey =
         Directory.GetFiles(AppContext.BaseDirectory, "Marey*.dll") |> Array.sort
 
-    let own = [| Path.Combine(AppContext.BaseDirectory, "Tambour.Data.dll") |]
+    // RichDisplay too, so a script can register a display for a type it cannot change.
+    let own =
+        [| Path.Combine(AppContext.BaseDirectory, "Tambour.Data.dll")
+           Path.Combine(AppContext.BaseDirectory, "RichDisplay.dll") |]
+
+    let scanner = Displays.Scanner(Seq.concat [ Seq.ofArray marey; Seq.ofArray own; references ] |> Array.ofSeq)
 
     let argv =
         Array.append
@@ -321,7 +392,7 @@ type Session(references: string seq) =
     /// has, so a binding taken out of the script is not shown though the session still holds it,
     /// in the order the text first names them. Each value is written as F# Interactive writes it,
     /// cut to one short line; a figure is pointed to rather than written out.
-    let variables (text: string) : VariableInfo[] =
+    let variables (text: string) : (VariableInfo * obj)[] =
         let context = FSharp.Compiler.Symbols.FSharpDisplayContext.Empty.WithShortTypeNames true
 
         let short (s: string) =
@@ -345,7 +416,7 @@ type Session(references: string seq) =
 
             if at.Success && not (b.Name.StartsWith "__") then
                 let typeName = try b.Value.FSharpType.Format context with _ -> b.Value.ReflectionType.Name
-                Some(at.Index, { Name = b.Name; Type = typeName; Value = written b.Value.ReflectionValue b.Value.ReflectionType })
+                Some(at.Index, ({ Name = b.Name; Type = typeName; Value = written b.Value.ReflectionValue b.Value.ReflectionType }, b.Value.ReflectionValue))
             else
                 None)
         |> List.sortBy fst
@@ -439,6 +510,7 @@ type Session(references: string seq) =
               Ok = false
               Prelude = true
               Variables = [||]
+              Displays = [||]
               Elapsed = clock.Elapsed }
         | Ok(text, preludeEvaluated) ->
 
@@ -482,12 +554,22 @@ type Session(references: string seq) =
                 let it, named = fresh |> List.partition (fun f -> f.Name = "it")
                 named @ it
 
+        let bound = if ok then variables text else [||]
+
+        let displays =
+            if bound.Length = 0 then
+                [||]
+            else
+                scanner.Scan()
+                bound |> Array.choose (fun (v, value) -> Displays.resolve v.Name value)
+
         { Found = found
           Diagnostics = explainNuget text (ok || sdkInstalled ()) ok diagnostics
           Exception = exn
           Ok = ok
           Prelude = preludeEvaluated
-          Variables = (if ok then variables text else [||])
+          Variables = Array.map fst bound
+          Displays = displays
           Elapsed = clock.Elapsed }
 
     /// Evaluates the prelude, then the warm-up, and hands back the warm-up's figure for the
