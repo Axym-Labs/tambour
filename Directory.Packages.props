@@ -20,7 +20,7 @@
 
     <!-- The display protocol: how another library's value shows (Table implements it, the worker
          hosts it). A local pack until RichDisplay 0.1.0 is on nuget.org; see nuget.config. -->
-    <PackageVersion Include="RichDisplay" Version="[0.1.0-local.12101008]" />
+    <PackageVersion Include="RichDisplay" Version="[0.1.0-local.12121127]" />
     <!-- An SVG another library's value displays as, drawn to a bitmap in the app. 5.2.3 asks for
          SkiaSharp 4.148 and HarfBuzzSharp 14.2 as lower bounds, which the pins below meet. -->
     <PackageVersion Include="Svg.Skia" Version="[5.2.3]" />

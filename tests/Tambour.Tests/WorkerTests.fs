@@ -630,12 +630,17 @@ let ``a value another library shows arrives as its display, after the run, and a
             + "type Dial(v: float) =\n"
             + "    interface IRichDisplay with\n"
             + "        member _.ToMimeBundle(_) = MimeBundle.Builder().Bytes(MimeTypes.Png, [| 137uy; 80uy; 78uy; 71uy |]).Text(MimeTypes.Plain, \"turned\").Build()\n"
+            + "type Same() =\n"
+            + "    override _.ToString() = \"the same\"\n"
+            + "    interface IRichDisplay with\n"
+            + "        member x.ToMimeBundle(_) = MimeBundle.OfPlain(x.ToString())\n"
             + "let gauge = Gauge 0.5\n"
             + "let plain = {| A = 1 |}\n"
             + "let swatch = { Colours = [| \"red\"; \"#00f\" |] }\n"
             + "let n = 42\n"
             + "let note = { Text = \"hi <there>\" }\n"
             + "let dial = Dial 1.0\n"
+            + "let echo = Same()\n"
             + "let table: Tambour.Data.Table = { Name = \"runs\"; Columns = [] }\n"
             + "let fig = Chart.lineIn U.second U.metre [| 1.0<s>; 2.0<s> |] [| 3.0<m>; 4.0<m> |]\n"
 
@@ -648,7 +653,7 @@ let ``a value another library shows arrives as its display, after the run, and a
         let text (d: Displayed) = Text.Encoding.UTF8.GetString d.Bytes
 
         Assert.Equal<(string * string) list>(
-            [ "gauge", "image/svg+xml"; "swatch", "image/svg+xml"; "note", "text/plain"; "dial", "image/png"; "table", "text/plain" ],
+            [ "gauge", "image/svg+xml"; "swatch", "image/svg+xml"; "note", "text/plain"; "dial", "image/png"; "echo", "text/plain"; "table", "text/plain" ],
             displays |> List.map (fun d -> d.Name, d.Mime)
         )
 
@@ -659,6 +664,8 @@ let ``a value another library shows arrives as its display, after the run, and a
         // Through formatters the library's assembly declares; HTML is not taken, so the text is.
         Assert.Contains("fill=\"#00f\"", text (d "swatch"))
         Assert.Equal("note: hi <there>", text (d "note"))
+        // A display is one even where its text is the value's own `ToString`.
+        Assert.Equal("the same", text (d "echo"))
         // Tambour's own table, as text.
         Assert.Equal("runs: 0 columns, 0 rows", text (d "table"))
 

@@ -298,24 +298,15 @@ module Displays =
         | :? Live -> true
         | v -> not (isNull v) && v.GetType() = typeof<Uncertain<1>>
 
-    /// Whether a bundle says nothing `ToString` does not: the resolver's last route, which every
-    /// value has, so it is no display of the library's.
-    let private onlyToString (value: obj) (bundle: MimeBundle) =
-        bundle.Count = 1
-        && (match bundle.GetText MimeTypes.Plain with
-            | null -> false
-            | text -> text = (try value.ToString() with _ -> null))
-
     /// The display of a bound value, as the pane takes it, or none: a value of Tambour's own path,
-    /// one nothing resolves, one that resolves to its `ToString` alone, or one whose library offers
-    /// nothing the pane shows.
+    /// one no library describes (its `ToString` is no display: the variables tab writes it already),
+    /// or one whose library offers nothing the pane shows.
     let resolve (name: string) (value: obj) : Displayed option =
         if isNull value || ownPath value then
             None
         else
-            match Hosting.Resolve(value, context) with
+            match Hosting.Resolve(value, context, includeToString = false) with
             | null -> None
-            | bundle when onlyToString value bundle -> None
             | bundle ->
                 let picked = Hosting.Pick(bundle, accepts)
 
