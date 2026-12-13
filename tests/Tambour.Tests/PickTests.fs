@@ -61,7 +61,7 @@ let ``the plot block for two columns compiles under their witnesses, and an unty
     match Plotting.plotColumns "let fig = 1\n" table [ 0; 1; 2 ] with
     | Ok(text, name) ->
         Assert.Equal("fig2", name)
-        Assert.StartsWith("let fig = 1\n\nlet fig2 =\n    plot trials {\n        x U.second (fun r -> r.Time)\n        y (fun r -> float r.conc)\n        color (fun r -> r.Run)\n", text)
+        Assert.StartsWith("let fig = 1\n\nlet fig2 =\n    plot Tables.trials {\n        x U.second (fun r -> r.Time)\n        y (fun r -> float r.conc)\n        color (fun r -> r.Run)\n", text)
     | Error e -> failwith e
 
     Assert.True(Plotting.plotColumns "" table [ 2; 0 ] |> Result.isError)
@@ -95,7 +95,7 @@ let ``a pick at each marker's centre names its row, on a scatter of ten thousand
 
         // The block's rows and fields, as the language service reads them.
         let rows, xField, yField = Tambour.Edits.Edits.plotted path name text |> Option.get
-        Assert.Equal(("lattice", "X", "Y"), (rows, xField, yField))
+        Assert.Equal(("Tables.lattice", "X", "Y"), (rows, xField, yField))
 
         do! workers.SendAsync(Request.Pick { Values = marks |> Array.collect (fun p -> [| float p.X; float p.Y |]); Clamp = false })
         let! picked = until workers (function Reply.Picked p -> Some p | _ -> None)

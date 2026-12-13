@@ -339,7 +339,7 @@ let private preludeLoad = Regex(@"^[ \t]*#load[ \t]+""prelude\.fsx""[ \t]*\r?$",
 /// or for a table with uncertain columns `… rows<Raw.Type> "<table>" |> Measured.<binding>`.
 let private preludeBinding =
     Regex(
-        @"^let mutable (?<binding>\S+|``[^`]+``): (?<type>\S+)\[\] = Tambour\.Data\.Bound\.rows<(?<raw>\S+)> (?<table>""(?:[^""\\]|\\.)*"")(?: \|> (?<measure>Measured\.(?:``[^`]+``|\S+)))?",
+        @"^[ \t]*let mutable (?<binding>\S+|``[^`]+``): (?<type>\S+)\[\] = Tambour\.Data\.Bound\.rows<(?<raw>\S+)> (?<table>""(?:[^""\\]|\\.)*"")(?: \|> (?<measure>Measured\.(?:``[^`]+``|\S+)))?",
         RegexOptions.Multiline
     )
 
@@ -475,7 +475,7 @@ type Session(references: string seq) =
 
                 let rebind =
                     stale
-                    |> List.map (fun (binding, read, _) -> $"Prelude.{binding} <- {read}")
+                    |> List.map (fun (binding, read, _) -> $"Prelude.Tables.{binding} <- {read}")
                     |> String.concat "\n"
 
                 if rebind = "" then
@@ -508,7 +508,8 @@ type Session(references: string seq) =
         let before = bound () |> dict
         let path = if String.IsNullOrEmpty path then "script.fsx" else path
         let result, diagnostics = fsi.EvalInteractionNonThrowing(text, path)
-        let diagnostics = diagnostics |> Array.map diagnostic
+        let tables = Tambour.Data.Prelude.tablesIn prelude
+        let diagnostics = diagnostics |> Array.map diagnostic |> Array.map (fun d -> { d with Message = Tambour.Data.Prelude.hint tables d.Message })
 
         let compiled = diagnostics |> Array.forall (fun d -> d.Severity <> "error")
 

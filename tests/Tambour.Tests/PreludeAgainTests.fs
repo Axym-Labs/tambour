@@ -19,7 +19,7 @@ let ``a prelude changed and changed back runs the script again`` () : Task =
         let t = Array.init 10 float
         let a = { Name = "trials"; Columns = [ { Name = "Time"; Unit = "s"; Values = Floats t; Uncertainty = None }; { Name = "Displacement"; Unit = "m"; Values = Floats t; Uncertainty = None } ] }
         let b = { a with Columns = [ a.Columns.[0]; { a.Columns.[1] with Name = "Height" } ] }
-        let script = "#load \"prelude.fsx\"\nopen Prelude\nlet fig = plot trials { x U.second (fun r -> r.Time); y U.metre (fun r -> r.Displacement); layer GeomPoint }\n"
+        let script = "#load \"prelude.fsx\"\nopen Prelude\nlet fig = plot Tables.trials { x U.second (fun r -> r.Time); y U.metre (fun r -> r.Displacement); layer GeomPoint }\n"
         let path = Path.Combine(dir, "figure.fsx")
         let command: Command = { File = Path.Combine(AppContext.BaseDirectory, "tambour"); Arguments = [] }
         use workers = new Workers(command, { References = [||]; Prelude = Shell.prelude; Skia = { Dpi = 3.78; FontFiles = [||] } })

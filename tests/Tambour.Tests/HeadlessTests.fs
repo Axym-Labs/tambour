@@ -64,12 +64,12 @@ let private run (args: string list) =
     p.ExitCode, out.Result, err
 
 let private figureScript =
-    "let activity: float<Bq> = sources[0].Activity\n"
-    + "let time: float<s> = sources[0].Time\n"
-    + "let start: float<Bq> = sources[0].A0\n"
+    "let activity: float<Bq> = Tables.sources[0].Activity\n"
+    + "let time: float<s> = Tables.sources[0].Time\n"
+    + "let start: float<Bq> = Tables.sources[0].A0\n"
     + "printfn \"activity %g Bq over %g s, %g Bq at the start\" (float activity) (float time) (float start)\n"
-    + "let ``activity by source`` = Chart.Category.Bar(sources |> Array.map (fun r -> r.Source), sources |> Array.map (fun r -> float r.Activity))\n"
-    + "let total = sources |> Array.sumBy (fun r -> r.Activity)\n"
+    + "let ``activity by source`` = Chart.Category.Bar(Tables.sources |> Array.map (fun r -> r.Source), Tables.sources |> Array.map (fun r -> float r.Activity))\n"
+    + "let total = Tables.sources |> Array.sumBy (fun r -> r.Activity)\n"
 
 [<Fact>]
 let ``a run prints what the script prints and writes each figure it binds, its Bq column in Bq`` () =
@@ -92,7 +92,7 @@ let ``a run prints what the script prints and writes each figure it binds, its B
 
 [<Fact>]
 let ``a column's unit reaches the script as the app types it: Bq, which F# spells 1/s, is not s`` () =
-    let file = bundle [ "analysis.fsx", "let wrong: float<s> = sources[0].Activity\n" ]
+    let file = bundle [ "analysis.fsx", "let wrong: float<s> = Tables.sources[0].Activity\n" ]
 
     let code, stdout, stderr = run [ "--run"; file; "--out"; scratch "run-out" ]
 
@@ -101,6 +101,24 @@ let ``a column's unit reaches the script as the app types it: Bq, which F# spell
     Assert.Contains("analysis.fsx(1,", stderr)
     Assert.Contains("error FS0001", stderr)
     Assert.Contains("'float</s>'", stderr)
+
+[<Fact>]
+let ``a table is Tables.name, so a script's own binding of its name leaves it alone`` () =
+    let file = bundle [ "analysis.fsx", "let sources = \"mine\"\nprintfn \"%s %d\" sources Tables.sources.Length\n" ]
+
+    let code, stdout, stderr = run [ "--run"; file; "--out"; scratch "run-out" ]
+
+    Assert.True((code = 0), stderr)
+    Assert.Equal("mine 2", stdout.Trim())
+
+[<Fact>]
+let ``a table used by its name alone, as before Tables, is pointed to where it is`` () =
+    let file = bundle [ "analysis.fsx", "let n = sources.Length\n" ]
+
+    let code, _, stderr = run [ "--run"; file; "--out"; scratch "run-out" ]
+
+    Assert.Equal(1, code)
+    Assert.Contains("The table is Tables.sources.", stderr)
 
 [<Fact>]
 let ``a script that throws exits 1 with what it printed first and the exception`` () =

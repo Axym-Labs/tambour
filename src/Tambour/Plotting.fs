@@ -40,7 +40,7 @@ let plotColumns (script: string) (table: Table) (columns: int list) : Result<str
             let name = freshFigure script
             let colour = match rest with c :: _ -> [ $"color (fun r -> r.{Prelude.identifier c.Name})" ] | [] -> []
             let ops = [ xOp; yOp ] @ colour @ [ "layer GeomPoint" ]
-            let block = String.Join("\n", [ $"let {name} ="; $"    plot {Prelude.identifier table.Name} {{" ] @ (ops |> List.map (fun o -> "        " + o)) @ [ "    }" ])
+            let block = String.Join("\n", [ $"let {name} ="; $"    plot Tables.{Prelude.identifier table.Name} {{" ] @ (ops |> List.map (fun o -> "        " + o)) @ [ "    }" ])
 
             let body = script.TrimEnd()
             Ok((if body = "" then "" else body + "\n\n") + block + "\n", name)

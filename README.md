@@ -116,7 +116,10 @@ script gives one (`x U.second (fun r -> r.Time)`) and none where it does not
 as does one that passes arrays in units to `Chart.lineIn` and its kin, which only that mode has.
 A workspace's tables reach its scripts as typed records through a generated `prelude.fsx`. Inside
 Tambour it binds the columns in the grid, and outside it reads the table files, so a script that
-loads `prelude.fsx` and references Marey runs as it is in `dotnet fsi`.
+loads `prelude.fsx` and references Marey runs as it is in `dotnet fsi`. Each table is a binding in
+the module `Tables`, by its name: the table `trials` is `Tables.trials`, and a row of it a
+`Trial`. A script's own `let trials = …` is its own and leaves the table alone, and a script and
+its prelude joined into one file still compile.
 `#r "nuget: …"` works where a .NET SDK is installed, and says what to install where none is.
 
 A workspace on disk, unpacked or exported:
