@@ -307,6 +307,8 @@ type Parked =
       Playing: Set<int>
       Output: string
       Variables: VariableInfo[]
+      Displays: Displays.Shown[]
+      Displaying: string option
       Diagnostics: Diagnostic[]
       Problems: Diagnostic[]
       Actions: ActionOutcome[]
@@ -342,6 +344,10 @@ and Model =
       Output: string
       /// The values the last good run bound, as the variables tab lists them.
       Variables: VariableInfo[]
+      /// Those of them another library shows, through RichDisplay, as the worker sent them.
+      Displays: Displays.Shown[]
+      /// The value shown on the figure's side in place of the figure, by its name.
+      Displaying: string option
       Diagnostics: Diagnostic[]
       /// What the language service finds in the script as it is typed.
       Problems: Diagnostic[]
@@ -543,6 +549,8 @@ type Msg =
     | ShowBottom of tab: int
     /// To where the script binds a value, from the variables tab.
     | GoToBinding of name: string
+    /// A value its library shows, through RichDisplay, shown on the figure's side, by its name.
+    | ShowValue of name: string
     /// A tab of the panel under the script shown, or the panel hidden where that tab is shown
     /// already, as PyCharm's tool windows toggle.
     | ToggleBottomTab of tab: int
@@ -671,6 +679,8 @@ let init (workers: LazyWorkers) (script: string) () : Model * Cmd<Msg> =
       Playing = Set.empty
       Output = ""
       Variables = [||]
+      Displays = [||]
+      Displaying = None
       Diagnostics = [||]
       Problems = [||]
       GoTo = None
@@ -746,6 +756,8 @@ let park (model: Model) : Parked =
       Playing = model.Playing
       Output = model.Output
       Variables = model.Variables
+      Displays = model.Displays
+      Displaying = model.Displaying
       Diagnostics = model.Diagnostics
       Problems = model.Problems
       Actions = model.Actions
@@ -775,6 +787,8 @@ let unpark (p: Parked) (model: Model) : Model =
         Playing = p.Playing
         Output = p.Output
         Variables = p.Variables
+        Displays = p.Displays
+        Displaying = p.Displaying
         Diagnostics = p.Diagnostics
         Problems = p.Problems
         GoTo = Some((match model.GoTo with Some(s, _, _) -> s + 1 | None -> 0), fst p.Caret, snd p.Caret)
@@ -808,6 +822,8 @@ let fresh (workers: LazyWorkers) (path: string) (text: string) : Parked =
       Playing = Set.empty
       Output = ""
       Variables = [||]
+      Displays = [||]
+      Displaying = None
       Diagnostics = [||]
       Problems = [||]
       Actions = [||]
@@ -1521,7 +1537,8 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         { model with Exporting = None; Status = "export cancelled" }, Cmd.OfTask.attempt model.Workers.CancelAsync () Failed
     | Cancel when model.Running ->
         { model with Running = false; Status = "cancelled" }, Cmd.OfTask.attempt model.Workers.CancelAsync () Failed
-    // With nothing running, Escape leaves the full view.
+    // With nothing running, Escape leaves a value shown for the figure, then the full view.
+    | Cancel when model.Displaying.IsSome -> { model with Displaying = None }, Cmd.none
     | Cancel when model.FullView -> { model with FullView = false }, Cmd.none
     | Cancel -> model, Cmd.none
     | Replied reply ->
@@ -1556,6 +1573,8 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
                     Selected = e.Selected
                     // A run that failed leaves the last good run's values listed.
                     Variables = (if e.Ok then e.Variables else model.Variables)
+                    // The run's displays follow it; the value shown stays shown by its name.
+                    Displays = (if e.Ok then [||] else model.Displays)
                     Picture = (if e.Selected < 0 then null else model.Picture)
                     Controls = (if e.Selected < 0 then [||] else model.Controls)
                     Diagnostics = e.Diagnostics
@@ -1649,10 +1668,12 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             | None -> model, Cmd.none
         | Reply.Placed located ->
             { model with Marks = Array.init (located.Values.Length / 2) (fun i -> Point(located.Values.[2 * i], located.Values.[2 * i + 1])) }, Cmd.none
+        | Reply.Displayed d -> { model with Displays = Displays.add (Displays.shown (scalingOf env) d) model.Displays }, Cmd.none
     | Select index when index <> model.Selected && index >= 0 ->
-        let next = { model with Selected = index; Playing = Set.empty; Actions = [||]; Gallery = { model.Gallery with Viewing = None } }
+        let next = { model with Selected = index; Playing = Set.empty; Actions = [||]; Displaying = None; Gallery = { model.Gallery with Viewing = None } }
         next, Cmd.batch [ send model (Request.Select index); loadActions env next ]
-    | Select index when index >= 0 -> { model with Gallery = { model.Gallery with Viewing = None } }, Cmd.none
+    | Select index when index >= 0 -> { model with Displaying = None; Gallery = { model.Gallery with Viewing = None } }, Cmd.none
+    | Select _ when model.Displaying.IsSome -> { model with Displaying = None }, Cmd.none
     | Select _ -> model, Cmd.none
     | Snapshotted entry -> { model with Gallery = Gallery.add entry model.Gallery }, Cmd.none
     | FindAction -> { model with Finding = Some(model.Finding |> Option.defaultValue ""); FoundIndex = 0 }, Cmd.none
@@ -1665,7 +1686,7 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
     | ShowEntry id ->
         match Gallery.tryFind id model.Gallery with
         | Some e when Gallery.isLive model.Gallery e && e.Script = scriptName model -> model, Cmd.ofMsg (Select e.Figure)
-        | Some _ -> { model with Gallery = { model.Gallery with Viewing = Some id } }, Cmd.none
+        | Some _ -> { model with Displaying = None; Gallery = { model.Gallery with Viewing = Some id } }, Cmd.none
         | None -> model, Cmd.none
     | StepEntry step ->
         let entries = Gallery.visible (scriptName model) model.Gallery
@@ -2392,6 +2413,14 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         keepPanes next
         next, Cmd.none
     | ToggleFullView -> { model with FullView = not model.FullView }, Cmd.none
+    | ShowValue name when model.Displays |> Array.exists (fun d -> d.Name = name) ->
+        // On the figure's side, in front of the figure and of an earlier picture, the side opened.
+        { model with
+            Displaying = Some name
+            Gallery = { model.Gallery with Viewing = None }
+            FigureOpen = model.FigureOpen || not model.FigureWindow },
+        Cmd.none
+    | ShowValue name -> { model with Status = $"{name} has no display of its library's" }, Cmd.none
     | OpenPreferences ->
         env.Tabs.Preferences()
         model, Cmd.none
@@ -3403,7 +3432,7 @@ let commands: Command list =
       c "_Edit" "Go _back" "Alt+Left" [ "Ctrl+Alt+Left" ] GoBack (fun m -> not m.Back.IsEmpty)
       c "_Edit" "_Preferences…" "Ctrl+OemComma" [] OpenPreferences always
       c "_Run" "_Run" "F5" [ "Ctrl+Enter"; "Shift+F10"; "Ctrl+F5" ] Run always
-      c "_Run" "_Cancel" "Escape" [ "Ctrl+F2" ] Cancel (fun m -> m.Running || m.Exporting.IsSome || m.FullView)
+      c "_Run" "_Cancel" "Escape" [ "Ctrl+F2" ] Cancel (fun m -> m.Running || m.Exporting.IsSome || m.FullView || m.Displaying.IsSome)
       c "F_igure" "_Previous figure" "" [] (StepEntry -1) (fun m -> not m.Gallery.Entries.IsEmpty)
       c "F_igure" "_Next figure" "" [] (StepEntry 1) (fun m -> not m.Gallery.Entries.IsEmpty)
       c "F_igure" "_Save figure image…" "" [] (SaveImage None) (fun m -> m.Gallery.Viewing.IsSome || not (isNull m.Picture))
@@ -3412,8 +3441,8 @@ let commands: Command list =
       c "F_igure" "_Delete figure" "" [] (DeleteEntry None) (fun m -> (Gallery.shownIndex (scriptName m) m.Selected m.Gallery).IsSome)
       c "F_igure" "Delete _all figures" "" [] ClearEntries (fun m -> not m.Gallery.Entries.IsEmpty)
       c "F_igure" "Figure _history" "" [] ToggleHistory always
-      c "F_igure" "Zoom to _fit" "" [] (SetFit true) (fun m -> m.Gallery.Viewing.IsSome)
-      c "F_igure" "Ac_tual size" "" [] (SetFit false) (fun m -> m.Gallery.Viewing.IsSome)
+      c "F_igure" "Zoom to _fit" "" [] (SetFit true) (fun m -> m.Gallery.Viewing.IsSome || m.Displaying.IsSome)
+      c "F_igure" "Ac_tual size" "" [] (SetFit false) (fun m -> m.Gallery.Viewing.IsSome || m.Displaying.IsSome)
       // What the actions panel does, written into the script: here too, so Find action finds them.
       c "F_igure" "Log y axis" "" [] (act "log y" "") (canAct "log y")
       c "F_igure" "Logit y axis" "" [] (act "logit y" "") (canAct "logit y")
@@ -4169,6 +4198,8 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
         // name can't change once it is styled; another script's values in front would otherwise
         // stop the update half-way, and the workspace with it.
         let row (v: VariableInfo) : IView =
+            let shows = model.Displays |> Array.exists (fun d -> d.Name = v.Name)
+
             Button.create [
                 Button.name ("variable " + v.Name)
                 Button.background Brushes.Transparent
@@ -4185,12 +4216,30 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
                             MenuItem.create [ MenuItem.header "Copy _value"; MenuItem.onClick ((fun e -> copyFrom e.Source v.Value), SubPatchOptions.Always) ]
                             MenuItem.create [ MenuItem.header "Copy _name"; MenuItem.onClick ((fun e -> copyFrom e.Source v.Name), SubPatchOptions.Always) ]
                             MenuItem.create [ MenuItem.header "_Go to its binding"; MenuItem.onClick ((fun _ -> dispatch (GoToBinding v.Name)), SubPatchOptions.Always) ]
+                            if shows then
+                                MenuItem.create [ MenuItem.header "_Show as its library draws it"; MenuItem.onClick ((fun _ -> dispatch (ShowValue v.Name)), SubPatchOptions.Always) ]
                         ]
                     ]
                 )
                 Button.content (
                     DockPanel.create [
                         DockPanel.children [
+                            // A value its library shows, through RichDisplay, has a button that shows it
+                            // on the figure's side; every row keeps the place, so the columns stay put.
+                            Border.create [
+                                DockPanel.dock Dock.Right
+                                Border.width Tokens.Height.controlSm
+                                Border.child (
+                                    if shows then
+                                        paneAction
+                                            "M1.5,8 C3.5,4.5 5.5,3.5 8,3.5 C10.5,3.5 12.5,4.5 14.5,8 C12.5,11.5 10.5,12.5 8,12.5 C5.5,12.5 3.5,11.5 1.5,8 Z M8,6 A2,2 0 1 1 7.99,6 Z"
+                                            $"Show {v.Name} as its library draws it"
+                                            (model.Displaying = Some v.Name)
+                                            (fun () -> dispatch (ShowValue v.Name))
+                                    else
+                                        Border.create []
+                                )
+                            ]
                             Border.create [ DockPanel.dock Dock.Left; Border.child (cell (Some 160.0) v.Name look.Text true) ]
                             Border.create [ DockPanel.dock Dock.Left; Border.child (cell (Some 200.0) v.Type look.Dim true) ]
                             cell None v.Value look.Text true
@@ -4513,6 +4562,12 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
 
     let viewing = model.Gallery.Viewing |> Option.bind (fun id -> Gallery.tryFind id model.Gallery)
 
+    /// The value shown in place of the figure, while the run still displays it.
+    let displayed = model.Displaying |> Option.bind (fun name -> model.Displays |> Array.tryFind (fun d -> d.Name = name))
+
+    /// Whether the figure gives way to a picture or a value.
+    let covered = viewing.IsSome || displayed.IsSome
+
     /// A small button of the figure list's header and banner.
     let listButton (data: string) (tip: string) (enabled: bool) (msg: Msg) : IView =
         Button.create [
@@ -4764,6 +4819,106 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
                                 toggle "Actual size" (not model.FitImage) (SetFit false)
                                 if model.Selected >= 0 then
                                     toggle "Live figure" false (Select model.Selected)
+                            ]
+                        ]
+                        TextBlock.create [
+                            TextBlock.text text
+                            TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                            TextBlock.verticalAlignment VerticalAlignment.Center
+                        ]
+                    ]
+                ]
+            )
+        ]
+
+    /// A value its library shows, in place of the figure: its picture, fitted or at its own size as
+    /// an earlier picture is, or its text.
+    let displayView : IView =
+        match displayed with
+        | None -> Border.create [ Border.isVisible false ]
+        | Some d when isNull d.Png ->
+            TextBox.create [
+                TextBox.name "value display"
+                TextBox.text d.Text
+                TextBox.isReadOnly true
+                TextBox.fontFamily Palette.code
+                TextBox.textWrapping TextWrapping.NoWrap
+                TextBox.borderThickness (Thickness 0.0)
+                TextBox.background (brush look.Surface)
+                TextBox.padding (Thickness Tokens.Space.s3)
+            ]
+        | Some d when model.FitImage ->
+            // Fitted, but never drawn larger than it is: a small picture stays sharp.
+            Image.create [
+                Image.name "value display"
+                Image.source (imageFor d.Png)
+                Image.stretch Stretch.Uniform
+                Image.stretchDirection StretchDirection.DownOnly
+                Image.margin (Thickness Tokens.Space.s3)
+            ]
+        | Some d ->
+            ScrollViewer.create [
+                ScrollViewer.horizontalScrollBarVisibility Primitives.ScrollBarVisibility.Auto
+                ScrollViewer.verticalScrollBarVisibility Primitives.ScrollBarVisibility.Auto
+                ScrollViewer.content (
+                    Image.create [
+                        Image.name "value display"
+                        Image.source (imageFor d.Png)
+                        Image.width d.Width
+                        Image.height d.Height
+                        Image.stretch Stretch.Fill
+                        Image.horizontalAlignment HorizontalAlignment.Left
+                        Image.verticalAlignment VerticalAlignment.Top
+                    ]
+                )
+            ]
+
+    /// What the value shown is, over it, with its zoom and the way back to the figure.
+    let displayBanner : IView =
+        let text =
+            match displayed with
+            | Some d ->
+                let typeName = model.Variables |> Array.tryFind (fun v -> v.Name = d.Name) |> Option.map (fun v -> $" : {v.Type}") |> Option.defaultValue ""
+                $"{d.Name}{typeName}, as its library shows it"
+            | None -> ""
+
+        let toggle (label: string) (on: bool) (msg: Msg) : IView =
+            Button.create [
+                Button.content label
+                Button.minHeight 0.0
+                Button.height Tokens.Height.controlSm
+                Button.padding (Thickness(Tokens.Space.s2, 0.0))
+                Button.verticalContentAlignment VerticalAlignment.Center
+                Button.background (if on then brush look.Roles.Hover :> IBrush else Brushes.Transparent)
+                Button.onClick ((fun _ -> dispatch msg), SubPatchOptions.Always)
+            ]
+
+        Border.create [
+            Border.dock Dock.Top
+            Border.isVisible displayed.IsSome
+            Border.tip (
+                match displayed with
+                | Some d -> $"A value of the last run, as the library it comes from displays it ({d.Mime}), through RichDisplay. Escape goes back to the figure."
+                | None -> ""
+            )
+            Border.background (brush look.Roles.AccentSubtle)
+            Border.borderBrush (brush look.Line)
+            Border.borderThickness (Thickness(0.0, 0.0, 0.0, Tokens.border))
+            Border.padding (Thickness(Tokens.Space.s3, Tokens.Space.s1))
+            Border.child (
+                DockPanel.create [
+                    DockPanel.children [
+                        StackPanel.create [
+                            StackPanel.dock Dock.Right
+                            StackPanel.orientation Orientation.Horizontal
+                            StackPanel.spacing Tokens.Space.s1
+                            StackPanel.children [
+                                match displayed with
+                                | Some d when not (isNull d.Png) ->
+                                    toggle "Fit" model.FitImage (SetFit true)
+                                    toggle "Actual size" (not model.FitImage) (SetFit false)
+                                | _ -> ()
+                                toggle (if model.Selected >= 0 then "Live figure" else "Close") false (Select model.Selected)
                             ]
                         ]
                         TextBlock.create [
@@ -5055,16 +5210,17 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
                 DockPanel.create [
                     DockPanel.children [
                         earlierBanner
+                        displayBanner
                         Border.create [
                             Border.dock Dock.Top
-                            Border.isVisible (model.ActionsOpen && viewing.IsNone)
+                            Border.isVisible (model.ActionsOpen && not covered)
                             Border.borderBrush (brush look.Line)
                             Border.borderThickness (Thickness(0.0, 0.0, 0.0, Tokens.border))
                             Border.child (actionsView model dispatch)
                         ]
                         StackPanel.create [
                             StackPanel.dock Dock.Bottom
-                            StackPanel.isVisible viewing.IsNone
+                            StackPanel.isVisible (not covered)
                             StackPanel.children (model.Controls |> Array.mapi (fun i c -> controlView dispatch i c (model.Playing.Contains i)) |> List.ofArray)
                         ]
                         figureList
@@ -5079,7 +5235,7 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
                                 Grid.create [
                                     Grid.children [
                                         Pane.create [
-                                            Visual.isVisible viewing.IsNone
+                                            Visual.isVisible (not covered)
                                             Pane.picture model.Picture
                                             Pane.readout model.Readout
                                             Pane.marks model.Marks
@@ -5089,6 +5245,10 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
                                         Border.create [
                                             Border.isVisible viewing.IsSome
                                             Border.child earlierView
+                                        ]
+                                        Border.create [
+                                            Border.isVisible displayed.IsSome
+                                            Border.child displayView
                                         ]
                                     ]
                                 ]

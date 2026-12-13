@@ -23,6 +23,7 @@
     <Compile Include="Host.fs" />
     <Compile Include="FigurePane.fs" />
     <Compile Include="Gallery.fs" />
+    <Compile Include="Displays.fs" />
     <Compile Include="TableGrid.fs" />
     <Compile Include="History.fs" />
     <Compile Include="Typing.fs" />
@@ -89,6 +90,8 @@
     <PackageReference Include="Elmish" />
     <PackageReference Include="SkiaSharp" />
     <PackageReference Include="HarfBuzzSharp" />
+    <PackageReference Include="RichDisplay" />
+    <PackageReference Include="Svg.Skia" />
   </ItemGroup>
 
 

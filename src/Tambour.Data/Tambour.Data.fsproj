@@ -19,6 +19,7 @@
 
   <ItemGroup>
     <PackageReference Include="Marey.Units" />
+    <PackageReference Include="RichDisplay" />
     <PackageReference Include="Apache.Arrow" />
   </ItemGroup>
 

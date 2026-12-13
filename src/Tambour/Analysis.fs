@@ -240,12 +240,14 @@ let private glyphNames = Collections.Concurrent.ConcurrentDictionary<FSharpGlyph
 let private glyphOf (glyph: FSharpGlyph) = glyphNames.GetOrAdd(glyph, fun g -> string g)
 
 /// The assemblies this app supplies a script: FSharp.Core and Marey from its directory, and the
-/// table binder a project's prelude reads its tables with.
+/// table binder a project's prelude reads its tables with, and RichDisplay, which a table implements
+/// and a script may register displays with, as the worker's session has it.
 let private ownReferences () =
     [| Path.Combine(AppContext.BaseDirectory, "FSharp.Core.dll")
        yield! Directory.GetFiles(AppContext.BaseDirectory, "Marey*.dll") |> Array.sort
        Path.Combine(AppContext.BaseDirectory, "Tambour.Data.dll")
-       Path.Combine(AppContext.BaseDirectory, "Apache.Arrow.dll") |]
+       Path.Combine(AppContext.BaseDirectory, "Apache.Arrow.dll")
+       Path.Combine(AppContext.BaseDirectory, "RichDisplay.dll") |]
 
 /// The assemblies a script is checked against: the runtime's own, this app's, and whatever else
 /// the app states. The runtime's are its implementation assemblies, as FSI compiles against them;

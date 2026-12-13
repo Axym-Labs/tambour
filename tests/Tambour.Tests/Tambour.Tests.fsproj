@@ -31,6 +31,7 @@
     <Compile Include="PreferencesTests.fs" />
     <Compile Include="DesignTests.fs" />
     <Compile Include="TableTests.fs" />
+    <Compile Include="DisplayTests.fs" />
     <Compile Include="TableScriptTests.fs" />
     <Compile Include="GridTests.fs" />
     <Compile Include="GridCommandTests.fs" />
@@ -47,6 +48,8 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Tambour/Tambour.fsproj" />
     <ProjectReference Include="../../src/Tambour.Data/Tambour.Data.fsproj" />
+    <!-- Not referenced by the tests' code: built beside them for a worker's script to reference. -->
+    <ProjectReference Include="../Tambour.DisplayFixture/Tambour.DisplayFixture.fsproj" />
   </ItemGroup>
 
   <ItemGroup>

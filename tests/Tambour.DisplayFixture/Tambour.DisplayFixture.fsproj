@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Another library, for the worker's tests: one type that shows itself through IRichDisplay,
+       and one shown by a formatter its assembly declares. A script references it as a session
+       reference would. -->
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Values.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="RichDisplay" />
+  </ItemGroup>
+
+</Project>

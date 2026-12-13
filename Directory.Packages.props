@@ -18,6 +18,13 @@
     <!-- The code fixes for unit witnesses the language service offers; plain FCS, at the pin below. -->
     <PackageVersion Include="Marey.Witnesses" Version="[$(MareyVersion)]" />
 
+    <!-- The display protocol: how another library's value shows (Table implements it, the worker
+         hosts it). From nuget.org. -->
+    <PackageVersion Include="RichDisplay" Version="[0.1.0]" />
+    <!-- An SVG another library's value displays as, drawn to a bitmap in the app. 5.2.3 asks for
+         SkiaSharp 4.148 and HarfBuzzSharp 14.2 as lower bounds, which the pins below meet. -->
+    <PackageVersion Include="Svg.Skia" Version="[5.2.3]" />
+
     <!-- A table above the size a CSV handles well is kept as Arrow IPC. -->
     <PackageVersion Include="Apache.Arrow" Version="[23.0.0]" />
 

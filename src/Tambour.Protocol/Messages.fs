@@ -191,6 +191,23 @@ type Frame =
 
     override this.GetHashCode() = hash (this.Figure, this.Width, this.Height, this.Bytes.Length)
 
+/// A value a run left bound that its library knows how to show, through RichDisplay: its name,
+/// the one representation the worker picked of what the library offers (`image/svg+xml`,
+/// `image/png` or `text/plain`, in that order of preference), and its bytes, text as UTF-8.
+/// One picked entry rather than the whole bundle: the app shows one, and the worker knows which.
+[<NoComparison; CustomEquality>]
+type Displayed =
+    { Name: string
+      Mime: string
+      Bytes: byte[] }
+
+    override this.Equals(other) =
+        match other with
+        | :? Displayed as d -> d.Name = this.Name && d.Mime = this.Mime && System.Linq.Enumerable.SequenceEqual(d.Bytes, this.Bytes)
+        | _ -> false
+
+    override this.GetHashCode() = hash (this.Name, this.Mime, this.Bytes.Length)
+
 /// Points answered for the figure on screen.
 type Located = { Figure: int; Values: float[] }
 
@@ -218,6 +235,11 @@ type Reply =
     /// the figure list: a whole scene, as `Scene` is. Sent after the run's `Evaluated` and its
     /// `Scene`, once per figure in the order the run bound them, and never for a run that failed.
     | Snapshot of Frame
+    /// A bound value its library shows, through RichDisplay: not a figure, a live figure or a
+    /// value with its uncertainty, which take their own path. Sent after the run's `Evaluated`,
+    /// once per such value in the order the variables tab lists them, and never for a run that
+    /// failed. A value whose only display is its `ToString` is not sent.
+    | Displayed of Displayed
 
 // ---- The language service -------------------------------------------------------------------
 
