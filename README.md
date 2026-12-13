@@ -246,9 +246,6 @@ CI builds the same packages on a run by hand and on a tag `v<version>`, and chec
 and the AppImage end to end. A tag's run, once every job holds, opens a draft GitHub Release with
 the packages and their `SHA256SUMS`; a tag with a suffix (`v1.0.0-rc.1`) makes a prerelease.
 
-Not before RichDisplay 0.1.0 is on nuget.org: until then it comes from a local feed that
-`nuget.config` names, which only its author's machine has.
-
 [Third-party notices](THIRD-PARTY-NOTICES.md) list what a package carries and under which licences.
 
 ## Licence

@@ -21,7 +21,7 @@ given.
 | Avalonia.FuncUI, Avalonia.FuncUI.Elmish | 2.0.0 | MIT | https://github.com/fsprojects/Avalonia.FuncUI |
 | Elmish | 5.0.2 | Apache-2.0 | https://github.com/elmish/elmish |
 | Apache.Arrow, Apache.Arrow.Scalars | 23.0.0 | Apache-2.0 | https://github.com/apache/arrow-dotnet |
-| RichDisplay (a local pre-release until 0.1.0 is on nuget.org) | 0.1.0 | MIT | https://github.com/Axym-Labs/richdisplay |
+| RichDisplay | 0.1.0 | MIT | https://github.com/Axym-Labs/richdisplay |
 | Svg.Skia, Svg.Model, Svg.SceneGraph, Svg.Animation, ShimSkiaSharp | 5.2.3 | MIT | https://github.com/wieslawsoltes/Svg.Skia |
 | Svg.Custom, the SVG document model of SVG.NET that Svg.Skia carries | 5.2.3 | MS-PL | https://github.com/wieslawsoltes/Svg.Skia |
 | ExCSS | 4.3.1 | MIT | https://github.com/TylerBrinks/ExCSS |
