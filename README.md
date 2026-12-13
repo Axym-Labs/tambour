@@ -96,9 +96,10 @@ figures.
 workspace; nothing is shared between tabs. Its scripts and tables open as tabs of the editor
 area, the files panel lists them, and Ctrl+N makes another script in it. Every script reads every
 table, keeps its own history and runs in its own worker. A new workspace saves as a single
-`.tambour` file: a zip holding the scripts, the tables, the workspace's settings and the figure
-last shown, which serves as its thumbnail. File → Export as folder writes the same contents out as plain files. A folder of
-scripts opens as a workspace too.
+`.tambour` file: a zip holding the scripts, the tables, the workspace's settings, the prelude
+generated from the tables and the figure last shown, which serves as its thumbnail. File → Export
+as folder writes the same contents out as plain files, but the thumbnail. A folder of scripts opens
+as a workspace too.
 
 ## Using it
 
@@ -126,8 +127,13 @@ paper/
   analysis.fsx
   tables/trials.csv
   workspace.json               # the scripts open and the one in front, the Marey last run on, export DPI and fonts, the layout
-  prelude.fsx                  # written by Tambour from the tables
+  prelude.fsx                  # written by Tambour from the tables, again at every open
+  thumbnail.png                # the figure last shown; in a .tambour, not exported
 ```
+
+A `.tambour` unzipped is such a folder, and runs in `dotnet fsi` as it is. It is a copy: what is
+changed in it reaches the `.tambour` only when the folder is opened in Tambour (`tambour paper/`)
+and saved over the file with Save as.
 
 Settings are kept in `~/.config/tambour` (`$XDG_CONFIG_HOME`) on Linux and `%APPDATA%\Tambour` on
 Windows. An open `.tambour` is unpacked into the cache (`~/.cache/tambour`,
@@ -147,7 +153,13 @@ prints goes to stdout, and every figure it binds, as the figure list shows them,
 `<out>/<binding>.png` (and `.pdf`, `.svg` as asked) with the workspace's export DPI and fonts.
 Diagnostics go to stderr, and the exit code is 1 when the script does not compile or throws. A
 `.tambour` is read into a directory of its own and never written, so a workspace open in Tambour
-runs too.
+runs too. `--update-thumbnail` asks for the one exception: the `.tambour`'s thumbnail is made the
+script's first figure and the file written as a save in the app writes it, unless a Tambour has it
+open.
+
+```bash
+tambour --run paper.tambour --update-thumbnail
+```
 
 ### On Linux
 

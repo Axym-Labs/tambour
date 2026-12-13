@@ -19,7 +19,7 @@ let private scratch (name: string) =
 
 /// A workspace saved as a bundle: a table `sources` whose activity is in Bq, its activity at the
 /// start in kBq and time in s, and the scripts given, the first of them in front.
-let private bundle (scripts: (string * string) list) =
+let private bundleWith (prelude: string option) (scripts: (string * string) list) =
     let dir = scratch "run-source"
     Project.makeWorkspace dir
 
@@ -37,13 +37,18 @@ let private bundle (scripts: (string * string) list) =
         File.WriteAllText(Path.Combine(dir, name), text)
 
     Project.write dir (Project.defaults (fst scripts.Head))
+    prelude |> Option.iter (fun text -> File.WriteAllText(Path.Combine(dir, Prelude.FileName), text))
     let file = Path.Combine(scratch "run", "lab.tambour")
     Bundle.pack dir file
     file
 
-/// Runs `tambour` with the arguments: its exit code, stdout and stderr.
+let private bundle = bundleWith None
+
+/// Runs `tambour` with the arguments: its exit code, stdout and stderr. Its cache is one of the
+/// tests' own, not the user's.
 let private run (args: string list) =
     let info = ProcessStartInfo(tambour, RedirectStandardOutput = true, RedirectStandardError = true)
+    info.Environment.["XDG_CACHE_HOME"] <- Path.GetDirectoryName Bundle.Root
 
     for a in args do
         info.ArgumentList.Add a
@@ -128,6 +133,11 @@ let ``the run's arguments read with their defaults, and those that do not read a
         Assert.Equal(".", o.Out)
         Assert.Equal<string list>([ "png" ], o.Formats)
         Assert.Equal((800.0, 500.0), (o.Width, o.Height))
+        Assert.False o.UpdateThumbnail
+    | Error why -> failwith why
+
+    match Headless.parse [ "lab.tambour"; "--update-thumbnail"; "--out"; "figs" ] with
+    | Ok o -> Assert.True((o.UpdateThumbnail, o.Out) = (true, "figs"))
     | Error why -> failwith why
 
     match Headless.parse [ "lab.tambour"; "--script"; "fit.fsx"; "--out"; "figs"; "--format"; "PDF, svg"; "--size"; "1200x750" ] with
@@ -141,6 +151,68 @@ let ``the run's arguments read with their defaults, and those that do not read a
     for bad in [ []; [ "--out"; "x" ]; [ "a.tambour"; "--format"; "gif" ]; [ "a.tambour"; "--size"; "big" ]; [ "a.tambour"; "--out" ]; [ "a.tambour"; "--verbose" ] ] do
         Assert.True(Result.isError (Headless.parse bad), $"%A{bad} was read")
 
+/// The bundle's thumbnail, if it has one.
+let private thumbnailOf (file: string) =
+    use zip = IO.Compression.ZipFile.OpenRead file
+
+    match zip.GetEntry Bundle.Thumbnail with
+    | null -> None
+    | e ->
+        use s = e.Open()
+        use copy = new MemoryStream()
+        s.CopyTo copy
+        Some(copy.ToArray())
+
+[<Fact>]
+let ``a prelude stored in the bundle gives way to the one the tables make`` () =
+    let file = bundleWith (Some "this is no F#\n") [ "analysis.fsx", figureScript ]
+
+    let code, stdout, stderr = run [ "--run"; file; "--out"; scratch "run-out" ]
+
+    Assert.True((code = 0), $"exit {code}: {stderr}")
+    Assert.StartsWith("activity 1500 Bq", stdout.Trim())
+
+[<Fact>]
+let ``--update-thumbnail makes the bundle's thumbnail the first figure, and the rest is kept`` () =
+    let file = bundle [ "analysis.fsx", figureScript; "other.fsx", "let y = 2\n" ]
+    Assert.Equal(None, thumbnailOf file)
+
+    let code, _, stderr = run [ "--run"; file; "--out"; scratch "run-out"; "--update-thumbnail" ]
+
+    Assert.True((code = 0), $"exit {code}: {stderr}")
+    Assert.Contains("wrote the thumbnail", stderr)
+
+    match thumbnailOf file with
+    | Some png ->
+        Assert.Equal<byte[]>([| 0x89uy; byte 'P'; byte 'N'; byte 'G' |], png.[0..3])
+        use image = SkiaSharp.SKBitmap.Decode png
+        Assert.True(image.Width <= 512, $"{image.Width} px wide")
+    | None -> failwith "no thumbnail"
+
+    // The bundle opens as it was, with its scripts, tables and prelude.
+    use zip = IO.Compression.ZipFile.OpenRead file
+    let names = zip.Entries |> Seq.map (fun e -> e.FullName) |> Set.ofSeq
+
+    for name in [ "analysis.fsx"; "other.fsx"; "tables/sources.csv"; Project.WorkspaceFile; Bundle.Thumbnail ] do
+        Assert.Contains(name, names)
+    Assert.Equal("mimetype", (Seq.head zip.Entries).FullName)
+
+[<Fact>]
+let ``--update-thumbnail is refused for a folder, and with no figure leaves the bundle as it was`` () =
+    let dir = scratch "run-folder"
+    Project.makeWorkspace dir
+    File.WriteAllText(Path.Combine(dir, "a.fsx"), "let x = 1\n")
+    let code, _, stderr = run [ "--run"; dir; "--update-thumbnail" ]
+    Assert.Equal(1, code)
+    Assert.Contains("only a .tambour file has a thumbnail", stderr)
+
+    let file = bundle [ "plain.fsx", "printfn \"no figure\"\n" ]
+    let before = File.ReadAllBytes file
+    let code, _, stderr = run [ "--run"; file; "--out"; scratch "run-out"; "--update-thumbnail" ]
+    Assert.Equal(1, code)
+    Assert.Contains("binds no figure", stderr)
+    Assert.Equal<byte[]>(before, File.ReadAllBytes file)
+
 [<Fact>]
 let ``a binding's name makes a file's name`` () =
     Assert.Equal("fit", Headless.fileName "fit")
@@ -153,6 +225,7 @@ let ``help says --run runs a workspace and --check-analysis-latency is a timing 
 
     Assert.Equal(0, code)
     Assert.Contains("--run <bundle or folder>", stdout)
+    Assert.Contains("--update-thumbnail", stdout)
     Assert.Contains("--check-analysis-latency <script>", stdout)
     Assert.Contains("startup-timing self-check", stdout)
     Assert.Contains("it does not check an", stdout)

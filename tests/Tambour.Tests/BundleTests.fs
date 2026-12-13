@@ -214,3 +214,92 @@ let ``export writes a folder that opens as a workspace with the same scripts and
     Assert.Equal<string[]>(Project.scripts dir, Project.scripts target)
     let names (d: string) = fst (Tables.load d) |> List.map (fun s -> s.Table)
     Assert.Equal<Table list>(names dir, names target)
+
+/// A bundle's entries, but its mimetype.
+let private entries (file: string) =
+    use zip = ZipFile.OpenRead file
+    zip.Entries |> Seq.map (fun e -> e.FullName) |> Seq.filter ((<>) "mimetype") |> Array.ofSeq |> Array.sort
+
+let private entry (file: string) (name: string) =
+    use zip = ZipFile.OpenRead file
+    use reader = new StreamReader(zip.GetEntry(name).Open())
+    reader.ReadToEnd()
+
+[<Fact>]
+let ``a bundle holds the prelude, so its scripts unzipped find it, and a prelude written anew is no change to save`` () =
+    let dir = scratch "bundle-prelude"
+    workspace dir
+    let file = Path.Combine(scratch "bundle-prelude-out", "prelude.tambour")
+    Bundle.pack dir file
+
+    Assert.Contains(Prelude.FileName, entries file)
+    Assert.Equal("// written again at every open\n", entry file Prelude.FileName)
+
+    let opened =
+        match Bundle.openBundle file with
+        | Ok o -> o
+        | Error why -> failwith why
+
+    // Written again at the open, as a newer Tambour writes it: the bundle is not written for it.
+    let written = File.GetLastWriteTimeUtc file
+    File.WriteAllText(Path.Combine(opened.Directory, Prelude.FileName), "// as a newer Tambour writes it\n")
+    Assert.False(Bundle.sync file)
+    Assert.Equal(written, File.GetLastWriteTimeUtc file)
+
+    // With a change of the user's, it goes with the rest.
+    File.WriteAllText(Path.Combine(opened.Directory, "figure.fsx"), "let x = 4\n")
+    Assert.True(Bundle.sync file)
+    Assert.Equal("// as a newer Tambour writes it\n", entry file Prelude.FileName)
+    Bundle.close file
+
+    // A workspace with no tables has no prelude, and its bundle none.
+    let bare = scratch "bundle-bare"
+    Project.makeWorkspace bare
+    File.WriteAllText(Path.Combine(bare, "figure.fsx"), "let x = 1\n")
+    let plain = Path.Combine(scratch "bundle-bare-out", "bare.tambour")
+    Bundle.pack bare plain
+    Assert.DoesNotContain(Prelude.FileName, entries plain)
+
+/// A PNG of the size given, filled.
+let private png (width: int) (height: int) =
+    use bitmap = new SkiaSharp.SKBitmap(width, height)
+    bitmap.Erase(SkiaSharp.SKColors.SteelBlue)
+    use data = bitmap.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100)
+    data.ToArray()
+
+[<Fact>]
+let ``a bundle's thumbnail is updated as a save writes it, at most 512 px wide, and not while it is open`` () =
+    let dir = scratch "bundle-thumb"
+    workspace dir
+    let file = Path.Combine(scratch "bundle-thumb-out", "thumb.tambour")
+    Bundle.pack dir file
+
+    match Bundle.updateThumbnail file (png 1024 640) with
+    | Ok written -> Assert.True written
+    | Error why -> failwith why
+
+    match Bundle.thumbnail file with
+    | Some bytes ->
+        use image = SkiaSharp.SKBitmap.Decode bytes
+        Assert.Equal((512, 320), (image.Width, image.Height))
+    | None -> failwith "no thumbnail"
+
+    // The rest as it was, the prelude with it; the same thumbnail again writes nothing.
+    Assert.Contains(Prelude.FileName, entries file)
+    Assert.Equal("let y = 2\n", entry file "other.fsx")
+    let written = File.ReadAllBytes file
+
+    match Bundle.updateThumbnail file (png 1024 640) with
+    | Ok again -> Assert.False again
+    | Error why -> failwith why
+
+    Assert.Equal<byte[]>(written, File.ReadAllBytes file)
+
+    // Open here, as in the app: refused, the file as it was.
+    match Bundle.openBundle file with
+    | Ok _ -> ()
+    | Error why -> failwith why
+
+    Assert.True(Result.isError (Bundle.updateThumbnail file (png 100 60)))
+    Bundle.close file
+    Assert.Equal<byte[]>(written, File.ReadAllBytes file)
