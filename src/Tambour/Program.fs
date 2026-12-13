@@ -4,7 +4,7 @@ open System.Runtime.CompilerServices
 open Avalonia
 open Avalonia.Controls
 
-let private usage = "usage: tambour [<script or folder> | --run <bundle or folder> [--script <name.fsx>] [--out <dir>] [--format png,pdf,svg] [--size <w>x<h>] | --self-check | --check-pane [--scaling <s>] | --check-analysis-latency <script> | --check-package | --check-scaling | --register | --thumbnail <bundle> <png> [<size>] | --worker <socket> <app pid> | --analysis <socket> <app pid>]"
+let private usage = "usage: tambour [<script or folder> | --run <bundle or folder> [--script <name.fsx>] [--out <dir>] [--format png,pdf,svg] [--size <w>x<h>] [--update-thumbnail] | --self-check | --check-pane [--scaling <s>] | --check-analysis-latency <script> | --check-package | --check-scaling | --register | --thumbnail <bundle> <png> [<size>] | --worker <socket> <app pid> | --analysis <socket> <app pid>]"
 
 /// What `--help` says: the usage, and what each flag does.
 let private help =
@@ -20,6 +20,9 @@ let private help =
           "      --out <dir>                where the figures go (default: the current directory)"
           "      --format png,pdf,svg       the formats each figure is written in (default: png)"
           "      --size <w>x<h>             the size figures are laid out at, in px (default: 800x500)"
+          "      --update-thumbnail         make the .tambour's thumbnail the script's first figure, writing the file"
+          "                                 as a save in the app does (refused while a Tambour has it open); without"
+          "                                 it the .tambour is only read"
           "  --self-check                   check that the app starts and draws"
           "  --check-pane [--scaling <s>]   check the figure pane's drawing"
           "  --check-analysis-latency <script>"

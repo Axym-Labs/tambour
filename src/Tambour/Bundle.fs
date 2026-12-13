@@ -73,8 +73,9 @@ type State =
 
 let private json = JsonSerializerOptions(WriteIndented = true)
 
-/// The files a bundle holds, by their path from its directory with `/` between: everything but
-/// the cache's own files and the prelude, which is written again from the tables at every open.
+/// The files saved in a workspace, by their path from its directory with `/` between: everything
+/// but the cache's own files and the prelude, which is written again from the tables at every open
+/// and so is no change of the user's. A bundle holds the prelude too: see `pack`.
 let contents (dir: string) =
     Directory.GetFiles(dir, "*", SearchOption.AllDirectories)
     |> Array.map (fun f -> Path.GetRelativePath(dir, f).Replace('\\', '/'))
@@ -122,6 +123,16 @@ let private writeState (dir: string) (file: string) =
 
     File.WriteAllText(Path.Combine(dir, StateFile), JsonSerializer.Serialize(state, json))
 
+/// What a bundle holds of a workspace's directory: its `contents`, and the prelude where there is
+/// one, so that the scripts unzipped from it `#load` what they need and run in `dotnet fsi`. The
+/// prelude stays out of the stamp: it is written again at every open, over the one stored, and a
+/// prelude written anew as a newer Tambour writes it is no change to save.
+let private packed (dir: string) =
+    if File.Exists(Path.Combine(dir, Tambour.Data.Prelude.FileName)) then
+        Array.append (contents dir) [| Tambour.Data.Prelude.FileName |] |> Array.sort
+    else
+        contents dir
+
 /// Writes a workspace's directory as a bundle: to a temporary file beside it, then moved over it.
 let pack (dir: string) (file: string) =
     let file = Path.GetFullPath file
@@ -136,7 +147,7 @@ let pack (dir: string) (file: string) =
                 use entry = zip.CreateEntry(MimeEntry, CompressionLevel.NoCompression).Open()
                 entry.Write(Encoding.ASCII.GetBytes MimeType)
 
-            for name in contents dir do
+            for name in packed dir do
                 zip.CreateEntryFromFile(Path.Combine(dir, name), name, CompressionLevel.Optimal) |> ignore
 
         File.Move(temporary, file, true)
@@ -320,6 +331,42 @@ let thumbnail (file: string) : byte[] option =
             Some(copy.ToArray())
     with _ ->
         None
+
+/// A figure's PNG as a bundle keeps it for its thumbnail: at most 512 px wide.
+let thumbnailOf (png: byte[]) : byte[] =
+    use image = SkiaSharp.SKBitmap.Decode png
+
+    if isNull image || image.Width <= 512 then
+        png
+    else
+        let scale = 512.0 / float image.Width
+        let info = SkiaSharp.SKImageInfo(512, max 1 (int (Math.Round(float image.Height * scale))))
+        use smaller = image.Resize(info, SkiaSharp.SKSamplingOptions(SkiaSharp.SKCubicResampler.Mitchell))
+        use data = smaller.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100)
+        data.ToArray()
+
+/// Gives a bundle a new thumbnail, as a save in the app does, for `tambour --run
+/// --update-thumbnail`: opened as the app opens it, so one a Tambour has open is refused, and
+/// written back only if the thumbnail changed. Whether the file was written.
+let updateThumbnail (file: string) (png: byte[]) : Result<bool, string> =
+    let file = Path.GetFullPath file
+
+    if held.ContainsKey file then
+        Error $"{Path.GetFileName file} is open in this Tambour"
+    elif not (File.Exists file) then
+        Error $"{file}: no such file"
+    else
+        match openBundle file with
+        | Error why -> Error why
+        | Ok opened ->
+            try
+                try
+                    File.WriteAllBytes(Path.Combine(opened.Directory, Thumbnail), thumbnailOf png)
+                    Ok(sync file || opened.WrittenBack)
+                with e ->
+                    Error e.Message
+            finally
+                close file
 
 /// Writes a workspace's directory out as a plain folder: its files but the thumbnail, and the
 /// prelude, so the scripts read and run outside Tambour too.

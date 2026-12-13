@@ -1089,7 +1089,7 @@ let ``a new workspace saves as one file and opens again from it`` () =
     let shown = window.GetVisualDescendants().OfType<TextBlock>() |> Seq.map (fun t -> t.Text) |> List.ofSeq
     Assert.Contains("paper.tambour", shown)
     Assert.DoesNotContain(shown, fun t -> not (isNull t) && t.StartsWith "paper-")
-    Assert.Equal<string list>([ "mimetype"; "paper.fsx"; "tables/table.csv"; Project.WorkspaceFile ] |> List.sort, entries file)
+    Assert.Equal<string list>([ "mimetype"; "paper.fsx"; Tambour.Data.Prelude.FileName; "tables/table.csv"; Project.WorkspaceFile ] |> List.sort, entries file)
     let cache = Bundle.cacheOf file
     Assert.True(Directory.Exists cache)
     closeAll window
@@ -1143,14 +1143,15 @@ let ``save as takes every script of the workspace with it`` () =
     pumpUntil 10.0 "the save" (fun () -> w.Unsaved.IsEmpty && File.Exists file)
     let at name = Path.Combine(Bundle.cacheOf file, name)
     Assert.Equal<string list>(
-        [ "analysis.fsx"; "mimetype"; "new.fsx"; "notes.fsx"; "tables/runs.csv"; Project.WorkspaceFile ] |> List.sort,
+        [ "analysis.fsx"; "mimetype"; "new.fsx"; "notes.fsx"; Tambour.Data.Prelude.FileName; "tables/runs.csv"; Project.WorkspaceFile ] |> List.sort,
         entries file |> List.filter (fun e -> e <> Bundle.Thumbnail)
     )
     Assert.Equal<string list>([ at "new.fsx"; at "analysis.fsx" ], w.Scripts)
     Assert.Equal("// set\nlet gain = 2.0\n", File.ReadAllText(at "new.fsx"))
     Assert.Equal("// tuned\nlet n = 1\n", File.ReadAllText(at "analysis.fsx"))
     Assert.Equal("let note = 0\n", File.ReadAllText(at "notes.fsx"))
-    Assert.Equal<string list>(before, entries old)
+    // Packed here without the prelude the app writes at its open, which a save of it then holds.
+    Assert.Equal<string list>(before, entries old |> List.filter ((<>) Tambour.Data.Prelude.FileName))
 
     // Saved as the name of another of its scripts: the one in front keeps its own.
     let clash = Path.Combine(parent, "analysis.tambour")

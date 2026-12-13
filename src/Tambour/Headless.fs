@@ -1,11 +1,15 @@
 /// `tambour --run <bundle.tambour> [--script <name.fsx>] [--out <dir>] [--format png,pdf,svg]
-/// [--size <w>x<h>]`: a workspace's script run without the window. Its tables are read, declared and
+/// [--size <w>x<h>] [--update-thumbnail]`: a workspace's script run without the window. Its tables are read, declared and
 /// given their prelude as the app does when it opens the workspace, and sent to the session as the
 /// app sends them to a worker; the script runs in the worker's session; what it prints goes to
 /// stdout; every figure it binds, as the figure list would show it, is exported as the app exports,
 /// at the workspace's Skia settings. Diagnostics, and what was written, go to stderr. The exit
 /// code is 0 when the script ran and every figure was written, 1 when it did not, 2 for arguments
 /// that do not read.
+///
+/// The bundle is read, never written, unless `--update-thumbnail` asks for its thumbnail to be the
+/// script's first figure, as a save in the app makes it the figure shown: then it is written as the
+/// app writes it, and only if no Tambour has it open.
 module Tambour.Headless
 
 open System
@@ -25,7 +29,9 @@ type Options =
       Formats: string list
       /// The size figures are laid out and exported at, in px: the export dialog's default.
       Width: float
-      Height: float }
+      Height: float
+      /// Whether the bundle's thumbnail is made the first figure, and the bundle written for it.
+      UpdateThumbnail: bool }
 
 let formats = [ "png"; "pdf"; "svg" ]
 
@@ -55,6 +61,7 @@ let parse (args: string list) : Result<Options, string> =
                 | Some w, Some h -> go { o with Width = w; Height = h } rest
                 | _ -> Error $"--size {size}: a width and height in px, as 800x500"
             | _ -> Error $"--size {size}: a width and height in px, as 800x500"
+        | "--update-thumbnail" :: rest -> go { o with UpdateThumbnail = true } rest
         | [ flag ] when flag.StartsWith "--" -> Error $"{flag} needs a value"
         | other :: _ -> Error $"{other}: not an option of --run"
 
@@ -66,7 +73,8 @@ let parse (args: string list) : Result<Options, string> =
               Out = "."
               Formats = [ "png" ]
               Width = 800.0
-              Height = 500.0 }
+              Height = 500.0
+              UpdateThumbnail = false }
             rest
     | _ -> Error "--run needs a .tambour file or a workspace's directory"
 
@@ -113,6 +121,11 @@ let private workspaceOf (path: string) : Result<string * (unit -> unit), string>
 /// Runs a workspace's script as `options` say; the exit code.
 let run (options: Options) : int =
     let stderr (line: string) = Console.Error.WriteLine line
+
+    if options.UpdateThumbnail && Directory.Exists options.Workspace then
+        stderr $"tambour --run: --update-thumbnail: only a {Bundle.Extension} file has a thumbnail"
+        1
+    else
 
     match workspaceOf options.Workspace with
     | Error why ->
@@ -205,6 +218,32 @@ let run (options: Options) : int =
                                   stderr $"{found.Name}: not written as {format}: {why}"
                                   yield found.Name ]
 
-                if failures.IsEmpty then 0 else 1
+                let thumbnail =
+                    if not options.UpdateThumbnail then
+                        true
+                    else
+                        match result.Found with
+                        | [] ->
+                            stderr $"--update-thumbnail: {script} binds no figure; the thumbnail is left as it was"
+                            false
+                        | first :: _ ->
+                            let png =
+                                try
+                                    Evaluation.render skia "png" extent (Live.view first.Live (Live.initAt extent first.Live))
+                                with e ->
+                                    Error e.Message
+
+                            match png |> Result.bind (Bundle.updateThumbnail options.Workspace) with
+                            | Ok true ->
+                                stderr $"wrote the thumbnail of {Path.GetFullPath options.Workspace}: {first.Name}"
+                                true
+                            | Ok false ->
+                                stderr $"the thumbnail of {Path.GetFileName options.Workspace} is {first.Name} already"
+                                true
+                            | Error why ->
+                                stderr $"--update-thumbnail: {why}; the thumbnail is left as it was"
+                                false
+
+                if failures.IsEmpty && thumbnail then 0 else 1
         finally
             cleanUp ()

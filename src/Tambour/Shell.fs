@@ -1249,17 +1249,7 @@ let private saveTables (model: Model) =
 /// worker.
 let private writeThumbnail (dir: string) (picture: Picture) =
     let png = Marey.SkiaBackend.renderPng picture.Extent picture.Node
-    let path = Path.Combine(dir, Bundle.Thumbnail)
-
-    if float picture.Extent.Width <= 512.0 then
-        File.WriteAllBytes(path, png)
-    else
-        use image = SkiaSharp.SKBitmap.Decode png
-        let scale = 512.0 / float image.Width
-        let info = SkiaSharp.SKImageInfo(512, max 1 (int (Math.Round(float image.Height * scale))))
-        use smaller = image.Resize(info, SkiaSharp.SKSamplingOptions(SkiaSharp.SKCubicResampler.Mitchell))
-        use data = smaller.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100)
-        File.WriteAllBytes(path, data.ToArray())
+    File.WriteAllBytes(Path.Combine(dir, Bundle.Thumbnail), Bundle.thumbnailOf png)
 
 /// Makes changes to the project's scripts on disk, or with `back` takes them back, the last first: a
 /// move made the other way, a copy deleted while it is as it was made. Stops at the first that
