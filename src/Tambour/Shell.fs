@@ -160,12 +160,17 @@ module Sheet =
                 | _ -> false)
         )
 
-    let private subscription name (events: TableGrid -> IObservable<'a>) (f: 'a -> unit) : IAttr<TableGrid> =
+    /// A handler for one of the grid's events. FuncUI keeps the first handler it is given unless
+    /// told otherwise, and the grid is one control for whichever table is in front, so a handler
+    /// that names its table (`dispatch (EditHeader(t.Name, column))`) is replaced when the table
+    /// changes (`OnChangeOf t.Name`); without it, the grid kept reporting the first table it
+    /// showed, and a header double-clicked on any other opened no editor.
+    let private subscription name (events: TableGrid -> IObservable<'a>) (f: 'a -> unit) (options: SubPatchOptions) : IAttr<TableGrid> =
         let subscribe (view: AvaloniaObject, handler: 'a -> unit, token: CancellationToken) =
             let d = (events (view :?> TableGrid)).Subscribe handler
             token.Register(fun () -> d.Dispose()) |> ignore
 
-        AttrBuilder<TableGrid>.CreateSubscription<'a>(name, subscribe, f)
+        AttrBuilder<TableGrid>.CreateSubscription<'a>(name, subscribe, f, options)
 
     let marked (rows: Set<int>) : IAttr<TableGrid> =
         AttrBuilder<TableGrid>.CreateProperty<Set<int>>(
@@ -179,13 +184,14 @@ module Sheet =
     let layout (l: GridLayout) : IAttr<TableGrid> =
         AttrBuilder<TableGrid>.CreateProperty<GridLayout>("Layout", l, ValueSome(fun (v: TableGrid) -> v.Layout), ValueSome(fun (v: TableGrid, l) -> v.Layout <- l), ValueNone)
 
-    let onLayoutChanged f = subscription "LayoutChanged" (fun g -> g.LayoutChanged) f
-    let onEdited f = subscription "Edited" (fun g -> g.Edited) f
-    let onSelectionChanged f = subscription "SelectionChanged" (fun g -> g.SelectionChanged) f
-    let onRefused f = subscription "Refused" (fun g -> g.Refused) f
-    let onHeaderActivated f = subscription "HeaderActivated" (fun g -> g.HeaderActivated) f
-    let onInsertColumnAt f = subscription "InsertColumnAt" (fun g -> g.InsertColumnAt) f
-    let onUncertaintyOf f = subscription "UncertaintyOf" (fun g -> g.UncertaintyOf) f
+    // Those that take the table's name report on that table, and are replaced when it changes.
+    let onLayoutChanged (table: string) f = subscription "LayoutChanged" (fun g -> g.LayoutChanged) f (SubPatchOptions.OnChangeOf table)
+    let onEdited f = subscription "Edited" (fun g -> g.Edited) f SubPatchOptions.Never
+    let onSelectionChanged (table: string) f = subscription "SelectionChanged" (fun g -> g.SelectionChanged) f (SubPatchOptions.OnChangeOf table)
+    let onRefused f = subscription "Refused" (fun g -> g.Refused) f SubPatchOptions.Never
+    let onHeaderActivated (table: string) f = subscription "HeaderActivated" (fun g -> g.HeaderActivated) f (SubPatchOptions.OnChangeOf table)
+    let onInsertColumnAt (table: string) f = subscription "InsertColumnAt" (fun g -> g.InsertColumnAt) f (SubPatchOptions.OnChangeOf table)
+    let onUncertaintyOf (table: string) f = subscription "UncertaintyOf" (fun g -> g.UncertaintyOf) f (SubPatchOptions.OnChangeOf table)
 
 /// The script the window opens with.
 let example =
@@ -3339,14 +3345,14 @@ and private tableView (model: Model) (dispatch: Msg -> unit) (t: Tambour.Data.Ta
             Sheet.create [
                 Sheet.table t
                 Sheet.marked (match model.Marked with Some(name, rows) when name = t.Name -> rows | _ -> Set.empty)
-                Sheet.onSelectionChanged (fun columns -> dispatch (TableSelected(t.Name, columns)))
+                Sheet.onSelectionChanged t.Name (fun columns -> dispatch (TableSelected(t.Name, columns)))
                 Sheet.onEdited (TableEdited >> dispatch)
                 Sheet.onRefused (fun why -> dispatch (Failed(FormatException why)))
-                Sheet.onHeaderActivated (fun column -> dispatch (EditHeader(t.Name, column)))
-                Sheet.onInsertColumnAt (fun at -> dispatch (EditHeader(t.Name, -1 - at)))
-                Sheet.onUncertaintyOf (fun column -> dispatch (DeclareUncertainty(t.Name, column)))
+                Sheet.onHeaderActivated t.Name (fun column -> dispatch (EditHeader(t.Name, column)))
+                Sheet.onInsertColumnAt t.Name (fun at -> dispatch (EditHeader(t.Name, -1 - at)))
+                Sheet.onUncertaintyOf t.Name (fun column -> dispatch (DeclareUncertainty(t.Name, column)))
                 Sheet.layout (model.Layouts.TryFind t.Name |> Option.defaultValue GridLayout.Empty)
-                Sheet.onLayoutChanged (fun l -> dispatch (LaidOut(t.Name, l)))
+                Sheet.onLayoutChanged t.Name (fun l -> dispatch (LaidOut(t.Name, l)))
             ]
         ]
     ]
