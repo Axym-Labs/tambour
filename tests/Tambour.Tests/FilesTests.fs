@@ -166,7 +166,7 @@ let ``a table's edits run the figure again, rename a column in the prelude, undo
               { Name = "Displacement"; Unit = "m"; Values = Tambour.Data.Floats(t |> Array.map (fun t -> 4.9 * t * t)); Uncertainty = None } ] }
 
     Tambour.Data.Csv.writeFile (Path.Combine(dir, "trials.csv")) trials
-    let script = "#load \"prelude.fsx\"\nopen Prelude\n\nlet fig =\n    plot trials {\n        x U.second (fun r -> r.Time)\n        y U.metre (fun r -> r.Displacement)\n        layer GeomPoint\n    }\n"
+    let script = "#load \"prelude.fsx\"\nopen Prelude\n\nlet fig =\n    plot Tables.trials {\n        x U.second (fun r -> r.Time)\n        y U.metre (fun r -> r.Displacement)\n        layer GeomPoint\n    }\n"
     File.WriteAllText(Path.Combine(dir, "figure.fsx"), script)
     Project.write dir (Project.defaults "figure.fsx")
 
@@ -292,7 +292,7 @@ let ``two columns selected are plotted, and a row picked in the figure is marked
     let grid = window.GetVisualDescendants().OfType<TableGrid>().Single()
     grid.Select({ Column = 0; Row = 0 }, { Column = 1; Row = 0 })
     window.Post Shell.PlotSelected
-    pumpUntil 10.0 "the block written" (fun () -> editor.Text.Contains "plot trials {")
+    pumpUntil 10.0 "the block written" (fun () -> editor.Text.Contains "plot Tables.trials {")
     Assert.Contains("x U.second (fun r -> r.Time)", editor.Text)
     Assert.Contains("y U.metre (fun r -> r.Height)", editor.Text)
     let pane = window.GetVisualDescendants().OfType<FigurePane>().Single()

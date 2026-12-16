@@ -1632,7 +1632,10 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         | Reply.Picked located ->
             match model.Picking with
             | Some(plotted, area) ->
-                match model.Tables |> List.tryFind (fun s -> Tambour.Data.Prelude.identifier s.Table.Name = plotted.Rows || s.Table.Name = plotted.Rows) with
+                // The block names its table as `Tables.trials`, or `Prelude.Tables.trials`.
+                let rows = System.Text.RegularExpressions.Regex.Replace(plotted.Rows, @"^(Prelude\.)?Tables\.", "")
+
+                match model.Tables |> List.tryFind (fun s -> Tambour.Data.Prelude.identifier s.Table.Name = rows || s.Table.Name = rows) with
                 | None -> { model with Picking = None; ActionNote = $"no table binds {plotted.Rows}" }, Cmd.none
                 | Some source ->
                     let rows =

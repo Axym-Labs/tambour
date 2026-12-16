@@ -35,6 +35,28 @@ let identifier (name: string) =
     else
         "``" + Regex.Replace(name.Replace("`", "'"), @"[\r\n\t]", " ") + "``"
 
+/// The tables a prelude binds, as their bindings in its module `Tables` are written.
+let tablesIn (prelude: string) : string list =
+    if isNull prelude then
+        []
+    else
+        [ for m in Regex.Matches(prelude, @"^[ \t]+let (?:mutable )?(?<name>``[^`]+``|[^\s:`]+): \S+\[\] =", RegexOptions.Multiline) ->
+              m.Groups.["name"].Value ]
+        |> List.distinct
+
+/// A compiler's message that a name is not defined, where the name is one of `tables`: with where
+/// the table is now, for a script written before the tables moved into `Tables`.
+let hint (tables: string list) (message: string) : string =
+    // FS0039 says "The value or constructor 'x'" for `x`, and "The value, namespace, type or
+    // module 'x'" for `x.Length`; the hint goes after its first sentence, before any suggestions.
+    let m = if isNull message then Match.Empty else Regex.Match(message, @"'(?<name>[^']+)' is not defined\.?")
+    let name = if m.Success then identifier m.Groups.["name"].Value else ""
+
+    if m.Success && tables |> List.contains name then
+        message.Substring(0, m.Index + m.Length).TrimEnd('.') + $". The table is Tables.{name}." + message.Substring(m.Index + m.Length)
+    else
+        message
+
 /// The record type's name for a table: its words run together, capitalised, a plural `s` dropped
 /// (`trials` gives `Trial`).
 let typeName (table: string) =
@@ -406,19 +428,30 @@ let generate (sources: Source list) : string =
             line "            })"
 
     line ""
+    // The tables in a module of their own, so a script's own `let V = …` is its own and the
+    // table stays `Tables.V`, and a script and its prelude joined into one file still compile.
+    let tables () =
+        if not sources.IsEmpty then
+            line ""
+            line "/// The project's tables, one binding each, by the table's name: `Tables.trials`."
+            line "module Tables ="
+
     line "#if TAMBOUR"
+    tables ()
 
     for s in sources do
         let t = s.Table
         let name = typeName t.Name
         if isMeasured t then
-            line ("let mutable " + identifier t.Name + ": " + name + "[] = Tambour.Data.Bound.rows<Raw." + name + "> " + literal t.Name + " |> Measured." + identifier t.Name)
+            line ("    let mutable " + identifier t.Name + ": " + name + "[] = Tambour.Data.Bound.rows<Raw." + name + "> " + literal t.Name + " |> Measured." + identifier t.Name)
         else
-            line ("let mutable " + identifier t.Name + ": " + name + "[] = Tambour.Data.Bound.rows<" + name + "> " + literal t.Name)
+            line ("    let mutable " + identifier t.Name + ": " + name + "[] = Tambour.Data.Bound.rows<" + name + "> " + literal t.Name)
 
     line "#else"
     text.Append(csvReader) |> ignore
     if arrow then text.Append(arrowReader) |> ignore
+
+    tables ()
 
     for s in sources do
         let t = s.Table
@@ -458,27 +491,27 @@ let generate (sources: Source list) : string =
         // A measured table's fields are the raw record's, each named by its type.
         let measured = isMeasured t
         let fieldLine (_: int) (text: string) = if measured then $"Raw.{typeName t.Name}.{text}" else text
-        let measure () = if measured then line $"    |> Measured.{identifier t.Name}"
+        let measure () = if measured then line $"        |> Measured.{identifier t.Name}"
 
         if s.File.EndsWith ".arrow" then
-            line $"let {identifier t.Name}: {typeName t.Name}[] ="
-            line $"    let batches = ReadArrow.batches ({path})"
-            line "    let columns ="
-            line "        [|"
-            t.Columns |> List.iteri (fun j c -> line $"            {snd (value j c)}")
-            line "        |]"
-            line $"    Array.init (if columns.Length = 0 then 0 else columns.[0].Length) (fun i ->"
-            line "        {"
-            t.Columns |> List.iteri (fun j c -> line $"          {fieldLine j (fst (value j c))}")
-            line "        })"
+            line $"    let {identifier t.Name}: {typeName t.Name}[] ="
+            line $"        let batches = ReadArrow.batches ({path})"
+            line "        let columns ="
+            line "            [|"
+            t.Columns |> List.iteri (fun j c -> line $"                {snd (value j c)}")
+            line "            |]"
+            line $"        Array.init (if columns.Length = 0 then 0 else columns.[0].Length) (fun i ->"
+            line "            {"
+            t.Columns |> List.iteri (fun j c -> line $"              {fieldLine j (fst (value j c))}")
+            line "            })"
             measure ()
         else
-            line $"let {identifier t.Name}: {typeName t.Name}[] ="
-            line $"    Read.rows ({path})"
-            line "    |> Array.map (fun r ->"
-            line "        {"
-            t.Columns |> List.iteri (fun j c -> line $"          {fieldLine j (fst (value j c))}")
-            line "        })"
+            line $"    let {identifier t.Name}: {typeName t.Name}[] ="
+            line $"        Read.rows ({path})"
+            line "        |> Array.map (fun r ->"
+            line "            {"
+            t.Columns |> List.iteri (fun j c -> line $"              {fieldLine j (fst (value j c))}")
+            line "            })"
             measure ()
 
     line "#endif"

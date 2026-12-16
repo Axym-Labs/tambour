@@ -299,11 +299,17 @@ let ``a script beside the prelude completes a table's name, whether it loads it 
         (service.Value.Complete { Id = 1; Text = text; Path = path; Line = lines.Length; Column = lines.[lines.Length - 1].Length }).Items
         |> Array.map (fun i -> i.Name)
 
-    Assert.Contains("pretrained", namesAt "#load \"prelude.fsx\"\nopen Prelude\n\nlet a = pre")
-    Assert.Contains("pretrained", namesAt "let a = pre")
+    Assert.Contains("pretrained", namesAt "#load \"prelude.fsx\"\nopen Prelude\n\nlet a = Tables.pre")
+    Assert.Contains("pretrained", namesAt "let a = Tables.pre")
     let elsewhere = Path.Combine((Directory.CreateTempSubdirectory "tambour-alone").FullName, "figure.fsx")
-    let lines = "let a = pre"
+    let lines = "let a = Tables.pre"
     Assert.DoesNotContain("pretrained", (service.Value.Complete { Id = 2; Text = lines; Path = elsewhere; Line = 1; Column = lines.Length }).Items |> Array.map (fun i -> i.Name))
+
+    // A table by its name alone, as a script written before `Tables` has it, is pointed to where
+    // it is; another name not defined is not.
+    let messages (text: string) = (service.Value.Check { Id = 3; Text = text; Path = path }).Diagnostics |> Array.map (fun d -> d.Message)
+    Assert.Contains(messages "let a = pretrained\n", fun m -> m.Contains "is not defined. The table is Tables.pretrained.")
+    Assert.DoesNotContain(messages "let a = untrained\n", fun m -> m.Contains "The table is")
 
 /// A completion list's entry is described as its hover would be: its signature and its
 /// documentation; a name the list does not hold has nothing.
@@ -418,7 +424,7 @@ let ``a call on a table's columns is found on the script's line, and fixed`` (lo
 
     let script =
         (if loads then "#load \"prelude.fsx\"\nopen Prelude\n" else "")
-        + "open Marey.UnitsOfMeasure\nlet t = runs |> Array.map (fun r -> r.time)\nlet x = runs |> Array.map (fun r -> r.height)\nlet figure = Chart.lineIn t x\n"
+        + "open Marey.UnitsOfMeasure\nlet t = Tables.runs |> Array.map (fun r -> r.time)\nlet x = Tables.runs |> Array.map (fun r -> r.height)\nlet figure = Chart.lineIn t x\n"
 
     let line = script.Split('\n') |> Array.findIndex (fun l -> l.StartsWith "let figure") |> (+) 1
     let found = service.Value.Check { Id = 1; Text = script; Path = path }

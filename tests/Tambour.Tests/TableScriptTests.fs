@@ -29,7 +29,7 @@ let private init: Init =
 
 /// A figure from the table, stating its own opens, so plain `dotnet fsi` runs it too.
 let private script (yUnit: string) =
-    $"#load \"prelude.fsx\"\nopen Marey\nopen Marey.UnitsOfMeasure\nopen Prelude\n\nlet fig =\n    plot trials {{\n        x U.second (fun r -> r.Time)\n        y {yUnit} (fun r -> r.Displacement)\n        layer GeomPoint\n    }}\n\nprintfn \"%%d rows\" trials.Length\n"
+    $"#load \"prelude.fsx\"\nopen Marey\nopen Marey.UnitsOfMeasure\nopen Prelude\n\nlet fig =\n    plot Tables.trials {{\n        x U.second (fun r -> r.Time)\n        y {yUnit} (fun r -> r.Displacement)\n        layer GeomPoint\n    }}\n\nprintfn \"%%d rows\" Tables.trials.Length\n"
 
 /// A project with a table `trials` of `rows` rows: time in s, fallen distance in m, and, below
 /// Arrow's threshold, a sample's name.
@@ -157,7 +157,7 @@ let ``a whole-number unit factor compiles and reads in SI in plain dotnet fsi`` 
 
     let script =
         "#load \"prelude.fsx\"\nopen Prelude\n\n"
-        + "for r in praeparate do\n    printfn \"%s %.17g %.17g\" r.Praeparat (float r.A0) (float r.Distance)\n"
+        + "for r in Tables.praeparate do\n    printfn \"%s %.17g %.17g\" r.Praeparat (float r.A0) (float r.Distance)\n"
 
     File.WriteAllText(Path.Combine(dir, "read.fsx"), script)
     let code, out, err = dotnetFsi dir "read.fsx"

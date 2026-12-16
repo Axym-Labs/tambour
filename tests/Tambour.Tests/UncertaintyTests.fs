@@ -285,10 +285,10 @@ let private init: Init =
 
 let private script =
     "#load \"prelude.fsx\"\nopen Marey\nopen Marey.UnitsOfMeasure\nopen Prelude\n\n"
-    + "let row = pendulum.[0]\n"
+    + "let row = Tables.pendulum.[0]\n"
     + "let g = 4.0 * System.Math.PI ** 2.0 * row.L / (row.T * row.T)\n"
-    + "let difference = pendulum.[0].L - pendulum.[1].L\n"
-    + "let fig =\n    plot pendulum {\n        xUncertain (fun r -> r.L)\n        yUncertain (fun r -> r.T)\n        layer GeomPoint\n    }\n\n"
+    + "let difference = Tables.pendulum.[0].L - Tables.pendulum.[1].L\n"
+    + "let fig =\n    plot Tables.pendulum {\n        xUncertain (fun r -> r.L)\n        yUncertain (fun r -> r.T)\n        layer GeomPoint\n    }\n\n"
     + "printfn \"g %s; L0 - L1 %s\" (Uncertain.report g) (Uncertain.report difference)\n"
 
 let private project () =

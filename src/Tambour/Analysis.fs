@@ -723,6 +723,12 @@ type Service(init: AnalysisInit) =
         let offset = offsetOf source.Path
         let path, _, parse, results = check source.Path source.Text
 
+        // The tables beside the script, read only for a message that a name is not defined.
+        let tables =
+            lazy
+                (let file = Path.Combine(Path.GetDirectoryName(Path.GetFullPath path), Tambour.Data.Prelude.FileName)
+                 if File.Exists file then Tambour.Data.Prelude.tablesIn (File.ReadAllText file) else [])
+
         let diagnostics =
             results.Diagnostics
             |> Array.filter (fun d -> String.Equals(Path.GetFullPath d.FileName, Path.GetFullPath path, StringComparison.Ordinal))
@@ -735,7 +741,9 @@ type Service(init: AnalysisInit) =
                     | FSharpDiagnosticSeverity.Warning -> "warning"
                     | _ -> "info"
                   Code = d.ErrorNumberText
-                  Message = (if inPrelude then "in the prelude: " else "") + shorten d.Message
+                  Message =
+                    (if inPrelude then "in the prelude: " else "")
+                    + (if d.Message.Contains "is not defined" then Tambour.Data.Prelude.hint (tables.Force()) (shorten d.Message) else shorten d.Message)
                   StartLine = (if inPrelude then 1 else d.StartLine - offset)
                   StartColumn = (if inPrelude then 0 else d.StartColumn)
                   EndLine = (if inPrelude then 1 else d.EndLine - offset)

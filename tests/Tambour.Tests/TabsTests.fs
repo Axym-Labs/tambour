@@ -249,7 +249,7 @@ let ``a workspace keeps its tables in tables/ and its settings in workspace.json
     let dir = (Directory.CreateTempSubdirectory "tambour-workspace").FullName
     Project.makeWorkspace dir
     Tambour.Data.Csv.writeFile (Path.Combine(dir, "tables", "runs.csv")) (trial "runs" "auc")
-    File.WriteAllText(Path.Combine(dir, "figure.fsx"), "let n = runs.Length\n")
+    File.WriteAllText(Path.Combine(dir, "figure.fsx"), "let n = Tables.runs.Length\n")
     let window = new Shell.MainWindow("", Some dir)
     window.Show()
     pumpUntil 60.0 "the workers' start" (fun () -> window.Started.IsCompleted)
@@ -295,13 +295,13 @@ let ``a new workspace's tables are in scope before it is saved`` () =
     pumpUntil 60.0 "the workers' start" (fun () -> window.Started.IsCompleted)
     window.Post Shell.NewTable
     pumpUntil 10.0 "the table" (fun () -> not window.Active.Unsaved.IsEmpty)
-    typeInto window "let n = table.Length\nlet m = nowhere\n"
+    typeInto window "let n = Tables.table.Length\nlet m = nowhere\n"
     let editor = editorOf window
     pumpUntil 60.0 "the check" (fun () -> editor.Problems.Length > 0)
     Assert.All(editor.Problems, fun d -> Assert.Equal(2, d.StartLine))
 
     // A row's columns complete.
-    let script = "let r = table.[0]\n"
+    let script = "let r = Tables.table.[0]\n"
     editor.Text <- script
     editor.Editor.CaretOffset <- script.Length
     editor.Editor.TextArea.PerformTextInput "r"
@@ -312,7 +312,7 @@ let ``a new workspace's tables are in scope before it is saved`` () =
 
     // And the script runs with them: its output, which no run before had.
     window.Post(Shell.ShowBottom 1)
-    editor.Editor.Document.Text <- "printfn \"%d rows\" table.Length\n"
+    editor.Editor.Document.Text <- "printfn \"%d rows\" Tables.table.Length\n"
     window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
 
     let output () =
@@ -337,8 +337,8 @@ let ``two tabs each compile against their own tables only`` () =
         File.WriteAllText(Path.Combine(dir, "figure.fsx"), script)
         dir
 
-    let a = workspace "a" (trial "alpha" "x") "let n = alpha.Length\nlet m = beta.Length\n"
-    let b = workspace "b" (trial "beta" "y") "let n = beta.Length\nlet m = alpha.Length\n"
+    let a = workspace "a" (trial "alpha" "x") "let n = Tables.alpha.Length\nlet m = Tables.beta.Length\n"
+    let b = workspace "b" (trial "beta" "y") "let n = Tables.beta.Length\nlet m = Tables.alpha.Length\n"
     let window = new Shell.MainWindow("", Some a)
     window.Show()
     pumpUntil 60.0 "the workers' start" (fun () -> window.Started.IsCompleted)
@@ -431,7 +431,7 @@ let ``a tab in the background drops idle workers, and its next run has its table
         Tambour.Data.Csv.writeFile (Path.Combine(dir, "tables", "runs.csv")) (trial "runs" "auc")
 
         let script =
-            "let fig =\n    plot runs {\n        x U.one (fun r -> r.auc)\n        y U.one (fun r -> r.auc)\n        layer GeomPoint\n    }\n"
+            "let fig =\n    plot Tables.runs {\n        x U.one (fun r -> r.auc)\n        y U.one (fun r -> r.auc)\n        layer GeomPoint\n    }\n"
 
         File.WriteAllText(Path.Combine(dir, "figure.fsx"), script)
         let window = new Shell.MainWindow("", Some dir)
@@ -607,7 +607,7 @@ let ``a script opened on its own in a workspace has its tables`` () =
     Project.makeWorkspace dir
     Tambour.Data.Csv.writeFile (Path.Combine(dir, "tables", "runs.csv")) (trial "runs" "auc")
     let script = Path.Combine(dir, "second.fsx")
-    File.WriteAllText(script, "let n = runs.Length\n")
+    File.WriteAllText(script, "let n = Tables.runs.Length\n")
     let window = new Shell.MainWindow("", Some script)
     window.Show()
     pumpUntil 10.0 "the script" (fun () -> (editorOf window).Text.Contains "runs.Length")
@@ -727,11 +727,12 @@ let private filesUnder (dir: string) =
 /// A table's uses in a script are its prelude binding and its rows' type, in code only.
 [<Fact>]
 let ``a table's uses are renamed in code, not in strings, comments or other records' fields`` () =
-    let script = "let n = runs.Length\nlet r: Run = Prelude.runs.[0]\n// runs\nlet s = \"runs\"\nlet a = x.runs + reruns\n"
+    // A name alone is the script's own, `let runs = 2` here: the table is `Tables.runs`.
+    let script = "let n = Tables.runs.Length\nlet r: Run = Prelude.Tables.runs.[0]\n// runs\nlet s = \"runs\"\nlet a = x.runs + reruns\nlet runs = 2\n"
     let renamed, uses = Tables.renameUses script "runs" "trials"
     Assert.Equal(3, uses)
-    Assert.Equal("let n = trials.Length\nlet r: Trial = Prelude.trials.[0]\n// runs\nlet s = \"runs\"\nlet a = x.runs + reruns\n", renamed)
-    Assert.Equal(("let t = ``two words``\n", 1), Tables.renameUses "let t = runs\n" "runs" "two words")
+    Assert.Equal("let n = Tables.trials.Length\nlet r: Trial = Prelude.Tables.trials.[0]\n// runs\nlet s = \"runs\"\nlet a = x.runs + reruns\nlet runs = 2\n", renamed)
+    Assert.Equal(("let t = Tables.``two words``\n", 1), Tables.renameUses "let t = Tables.runs\n" "runs" "two words")
 
 /// Gate 15 (c), tables: a table renamed has its file moved on the next save, the prelude written
 /// again and the script's uses renamed, as one entry; one undo takes it all back, and the files
@@ -741,7 +742,7 @@ let ``a table's rename follows into the prelude and the script, and one undo tak
     let dir = (Directory.CreateTempSubdirectory "tambour-tablename").FullName
     Project.makeWorkspace dir
     Tambour.Data.Csv.writeFile (Path.Combine(dir, "tables", "runs.csv")) (trial "runs" "auc")
-    let script = "let n = runs.Length\n// runs, in a comment\nlet s = \"runs\"\n"
+    let script = "let n = Tables.runs.Length\n// runs, in a comment\nlet s = \"runs\"\n"
     File.WriteAllText(Path.Combine(dir, "figure.fsx"), script)
     let window = new Shell.MainWindow("", Some dir)
     window.Show()
@@ -756,7 +757,7 @@ let ``a table's rename follows into the prelude and the script, and one undo tak
     window.AskName <- fun _ current -> Assert.Equal("runs", current); Task.FromResult(Some "trials")
     window.Confirm <- fun question _ _ -> asked.Value <- question; Task.FromResult true
     window.Post(Shell.RenameTable "runs")
-    pumpUntil 10.0 "the uses renamed" (fun () -> editor.Text.Contains "trials.Length")
+    pumpUntil 10.0 "the uses renamed" (fun () -> editor.Text.Contains "Tables.trials.Length")
     Assert.Contains("1 place", asked.Value)
     Assert.Contains("// runs, in a comment", editor.Text)
     Assert.Contains("\"runs\"", editor.Text)
@@ -872,7 +873,7 @@ let ``a table's columns as laid out come back at the next start, and the full vi
     let dir = (Directory.CreateTempSubdirectory "tambour-layout").FullName
     Project.makeWorkspace dir
     Tambour.Data.Csv.writeFile (Path.Combine(dir, "tables", "runs.csv")) (trial "runs" "auc")
-    File.WriteAllText(Path.Combine(dir, "figure.fsx"), "let n = runs.Length\n")
+    File.WriteAllText(Path.Combine(dir, "figure.fsx"), "let n = Tables.runs.Length\n")
     let laid: GridLayout = { Widths = Map.ofList [ "auc", 150.0 ]; Hidden = Set.empty; Collapsed = set [ "auc" ] }
 
     let window = new Shell.MainWindow("", Some dir)
@@ -1252,7 +1253,7 @@ let ``a bundle of several scripts and tables comes back with its tabs, and one f
     Tambour.Data.Csv.writeFile (Path.Combine(source, "tables", "runs.csv")) (trial "runs" "auc")
     Tambour.Data.Csv.writeFile (Path.Combine(source, "tables", "dark.csv")) (trial "dark" "level")
     File.WriteAllText(Path.Combine(source, "calibration.fsx"), "let gain = 2.0\n")
-    File.WriteAllText(Path.Combine(source, "analysis.fsx"), "let n = runs.Length\n")
+    File.WriteAllText(Path.Combine(source, "analysis.fsx"), "let n = Tables.runs.Length\n")
     // workspace.json as 0.3.0 wrote it: no open tabs, no closed tables.
     let old =
         """{ "Script": "calibration.fsx", "Marey": "1.1.0", "Skia": { "Dpi": 96, "FontFiles": [] }, "Split": 0.5, "Bottom": 0, "Columns": [], "Uncertainty": [] }"""

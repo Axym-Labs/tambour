@@ -42,11 +42,12 @@ let request (table: Table) : Request =
     Request.Table { Name = table.Name; Bytes = stream.ToArray() }
 
 /// The script with a table's uses renamed: in its code, not its strings or comments, the binding
-/// the prelude makes for the table and its rows' type where that changes, alone or after
-/// `Prelude.`. With how many there were.
+/// the prelude makes for the table, after `Tables.`, and its rows' type where that changes, alone
+/// or after `Prelude.`. A name alone that is the table's is the script's own and stays. With how
+/// many there were.
 let renameUses (script: string) (before: string) (after: string) : string * int =
     let names =
-        [ Prelude.identifier before, Prelude.identifier after
+        [ "Tables." + Prelude.identifier before, "Tables." + Prelude.identifier after
           if Prelude.typeName before <> Prelude.typeName after then Prelude.typeName before, Prelude.typeName after ]
 
     let code = Typing.codeMask script
