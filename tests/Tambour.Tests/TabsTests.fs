@@ -1312,3 +1312,50 @@ let ``a bundle of several scripts and tables comes back with its tabs, and one f
         frame.Save(Path.Combine(out, "workspace.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default)
 
     closeAll again
+
+/// The grid is one control that shows whichever table is in front, so what it reports has to
+/// name that table: a column's header opened on the second table opens its editor, not the
+/// first table's, and so does a table made new in the same tab.
+[<AvaloniaFact>]
+let ``a header opened on a table shown after another opens that table's column`` () =
+    let dir = (Directory.CreateTempSubdirectory "tambour-header").FullName
+    Project.makeWorkspace dir
+    Tambour.Data.Csv.writeFile (Path.Combine(dir, "tables", "runs.csv")) (trial "runs" "auc")
+    Tambour.Data.Csv.writeFile (Path.Combine(dir, "tables", "trials.csv")) (trial "trials" "p")
+    File.WriteAllText(Path.Combine(dir, "figure.fsx"), "let n = runs.Length\n")
+
+    let window = new Shell.MainWindow("", Some dir)
+    window.Show()
+    pumpUntil 60.0 "the workers' start" (fun () -> window.Started.IsCompleted)
+    pumpUntil 10.0 "the script" (fun () -> (editorOf window).Text.Contains "runs.Length")
+
+    let gridShowing (name: string) =
+        pumpUntil 10.0 $"the grid of {name}" (fun () ->
+            window.Active.GetVisualDescendants().OfType<TableGrid>()
+            |> Seq.exists (fun g -> g.IsVisible && g.Table |> Option.exists (fun t -> t.Name = name)))
+
+        window.Active.GetVisualDescendants().OfType<TableGrid>()
+        |> Seq.find (fun g -> g.IsVisible && g.Table |> Option.exists (fun t -> t.Name = name))
+
+    let opensHeaderOf (name: string) =
+        let grid = gridShowing name
+        grid.Run GridCommand.RenameColumn
+        pumpUntil 5.0 $"the header of {name}" (fun () -> window.Active.Model.Header.IsSome)
+        Assert.Equal(Some(name, 0), window.Active.Model.Header)
+        window.Post Shell.CloseHeader
+        pumpUntil 5.0 "the header closed" (fun () -> window.Active.Model.Header.IsNone)
+
+    let tabOf (name: string) = 1 + (window.Active.Model.Tables |> List.findIndex (fun s -> s.Table.Name = name))
+
+    window.Post(Shell.SelectTab(tabOf "runs"))
+    opensHeaderOf "runs"
+    window.Post(Shell.SelectTab(tabOf "trials"))
+    opensHeaderOf "trials"
+
+    // A table made new is shown in the same grid.
+    window.Post Shell.NewTable
+    pumpUntil 10.0 "the new table" (fun () -> window.Active.Model.Tables.Length = 3)
+    let fresh = (window.Active.Model.Tables |> List.last).Table.Name
+    window.Post(Shell.SelectTab(tabOf fresh))
+    opensHeaderOf fresh
+    closeAll window
