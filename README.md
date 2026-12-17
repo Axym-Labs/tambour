@@ -89,8 +89,9 @@ certificate's U and k) and what every reading shares (a calibration, a zero offs
 `1.234 ± 0.005` or `1.234(5)` in a cell keeps that row's uncertainty in a column `u(name)` beside
 it, so the CSV reads anywhere. *Combine as readings* turns repeated readings into their means with
 s/√n. The script sees such a column as `Uncertain<m>` (Marey.Uncertainty) and plots it with its
-error bars. When a script binds a value with its uncertainty, its budget appears beside the
-figures.
+error bars. A value a script binds with its uncertainty is not a figure, so working one out in
+steps leaves the figure list alone: its row in the Variables tab has a button that shows its budget,
+each input's share of the variance, on the figure's side until Escape.
 
 **Workspaces.** A workspace holds an experiment's scripts and tables, and each window tab is one
 workspace; nothing is shared between tabs. Its scripts and tables open as tabs of the editor

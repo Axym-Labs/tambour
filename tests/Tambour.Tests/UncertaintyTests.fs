@@ -326,7 +326,7 @@ let private printed (seen: Reply list) =
     seen |> List.choose (function Reply.Output o -> Some o.Text | _ -> None) |> String.concat ""
 
 [<Fact>]
-let ``a script reads uncertain columns in the worker, sees a shared part cancel, and a bound value's budget`` () : Task =
+let ``a script reads uncertain columns in the worker, sees a shared part cancel, and a bound value's budget as a display`` () : Task =
     task {
         let dir, table = project ()
         let path = Path.Combine(dir, "figure.fsx")
@@ -346,8 +346,17 @@ let ``a script reads uncertain columns in the worker, sees a shared part cancel,
         Assert.Contains("L0 - L1 0.20000(41) m", printed seen)
         Assert.Contains("g 9.811(39) m·s⁻²", printed seen)
 
-        // The figure and the two uncertain values, each shown as its budget.
-        Assert.Equal<string list>([ "difference"; "fig"; "g" ], e.Figures |> Array.map (fun f -> f.Name) |> Array.sort |> List.ofArray)
+        // The figure alone is a figure; the two uncertain values are displays, each its budget,
+        // shown from the Variables tab when asked for.
+        Assert.Equal<string list>([ "fig" ], e.Figures |> Array.map (fun f -> f.Name) |> List.ofArray)
+        let! _, more = until workers 30.0 (function Reply.Scene _ -> Some() | _ -> None)
+
+        let budgets =
+            seen @ more
+            |> List.choose (function Reply.Displayed d when d.Mime = "image/svg+xml" -> Some d.Name | _ -> None)
+            |> List.sort
+
+        Assert.Equal<string list>([ "difference"; "g" ], budgets)
 
         // New lengths reach the script without the prelude compiled again, measured as before.
         let longer =
@@ -404,3 +413,7 @@ let ``a budget's bars are Uncertain.budget's shares, in percent, a bar per input
     Assert.Equal(None, Evaluation.Budgets.figure "x" (Uncertain.exact U.metre 1.0<m>))
     Assert.True((Evaluation.Budgets.figure "g" g).IsSome)
     Assert.Contains("95", Evaluation.Budgets.expanded g)
+
+    // Drawn as an SVG for the figure's side, as a display rather than a figure.
+    Assert.Equal(None, Evaluation.Budgets.svg "x" (Uncertain.exact U.metre 1.0<m>))
+    Assert.Contains("share of u", (Evaluation.Budgets.svg "g" g).Value)

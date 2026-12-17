@@ -266,16 +266,25 @@ module Budgets =
             |> Chart.withYDomain (min 0.0 (bars |> Array.map snd |> Array.min)) (max 100.0 (bars |> Array.map snd |> Array.max))
             |> Some
 
-/// The value of a binding as a live figure, if it is a figure, or a value with its uncertainty,
-/// shown as its budget.
-let private asLive (name: string) (value: obj) : Live option =
+    /// The size a budget is drawn at, in px, as the figure's side shows a display.
+    let extent: Extent<px> = { Width = 640.0<px>; Height = 400.0<px> }
+
+    /// The budget drawn as an SVG, as Marey writes it; none for a value with no input.
+    let svg (name: string) (x: Uncertain<'u>) : string option =
+        figure name x |> Option.map (fun f -> SvgBackend.render extent (Chart.toScene extent f))
+
+/// The value of a binding as a live figure, if it is a figure. A value with its uncertainty is not
+/// one: its budget is a display, shown on the figure's side when asked for, so that every value a
+/// script works out on the way leaves the figure list alone.
+let private asLive (value: obj) : Live option =
     match value with
     | :? Figure as f -> Some(Live.ofControl (Control.constant f))
     | :? Live as l -> Some l
-    // Units of measure are erased, so this is every unit's.
-    | v when not (isNull v) && v.GetType() = typeof<Uncertain<1>> ->
-        Budgets.figure name (unbox<Uncertain<1>> v) |> Option.map (Control.constant >> Live.ofControl)
     | _ -> None
+
+/// Whether a value is a value with its uncertainty, of any unit: units of measure are erased.
+let private isUncertain (value: obj) =
+    not (isNull value) && value.GetType() = typeof<Uncertain<1>>
 
 /// A bound value that is neither a figure nor a value with its uncertainty, shown as its library
 /// says through RichDisplay: Tambour as a RichDisplay host. Resolved by name, as the spec has every
@@ -290,13 +299,17 @@ module Displays =
 
     let private context = DisplayContext(accepts, Nullable(), Nullable(), null)
 
-    /// Whether a value takes Tambour's own path: a figure, a live one, or a value with its
-    /// uncertainty, which shows as its budget.
+    /// Whether a value takes Tambour's own path, as a figure: a figure or a live one.
     let ownPath (value: obj) =
         match value with
         | :? Figure
         | :? Live -> true
-        | v -> not (isNull v) && v.GetType() = typeof<Uncertain<1>>
+        | _ -> false
+
+    /// A value with its uncertainty's budget, as an SVG display; none for one with no input.
+    let private budget (name: string) (value: obj) : Displayed option =
+        Budgets.svg name (unbox<Uncertain<1>> value)
+        |> Option.map (fun svg -> { Name = name; Mime = MimeTypes.Svg; Bytes = Text.Encoding.UTF8.GetBytes svg })
 
     /// The display of a bound value, as the pane takes it, or none: a value of Tambour's own path,
     /// one no library describes (its `ToString` is no display: the variables tab writes it already),
@@ -304,6 +317,8 @@ module Displays =
     let resolve (name: string) (value: obj) : Displayed option =
         if isNull value || ownPath value then
             None
+        elif isUncertain value then
+            budget name value
         else
             match Hosting.Resolve(value, context, includeToString = false) with
             | null -> None
@@ -541,7 +556,7 @@ type Session(references: string seq) =
                         && (match before.TryGetValue name with
                             | true, old -> not (obj.ReferenceEquals(old, value))
                             | _ -> true))
-                    |> List.choose (fun (name, value) -> asLive name value |> Option.map (fun l -> { Name = name; Live = l }))
+                    |> List.choose (fun (name, value) -> asLive value |> Option.map (fun l -> { Name = name; Live = l }))
 
                 let it, named = fresh |> List.partition (fun f -> f.Name = "it")
                 named @ it
@@ -581,7 +596,7 @@ type Session(references: string seq) =
 
         match fsi.EvalExpressionNonThrowing "__TambourWarmup.figure" with
         | Choice1Of2(Some v), _ ->
-            match asLive "figure" v.ReflectionValue with
+            match asLive v.ReflectionValue with
             | Some l -> l
             | None -> failwith "the warm-up's figure is not a figure"
         | _ -> failwith "the warm-up bound no figure"

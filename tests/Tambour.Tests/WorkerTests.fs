@@ -642,10 +642,14 @@ let ``a value another library shows arrives as its display, after the run, and a
             + "let dial = Dial 1.0\n"
             + "let echo = Same()\n"
             + "let table: Tambour.Data.Table = { Name = \"runs\"; Columns = [] }\n"
+            + "let period = Uncertain.standard \"T\" U.second 2.006<s> 0.004<s>\n"
+            + "let length = Uncertain.exact U.metre 1.0<m>\n"
             + "let fig = Chart.lineIn U.second U.metre [| 1.0<s>; 2.0<s> |] [| 3.0<m>; 4.0<m> |]\n"
 
         let! e, first = run workers script
         Assert.True(e.Ok, sprintf "%A" e)
+        // A value with its uncertainty is no figure: the figure list has the script's figure only.
+        Assert.Equal<string list>([ "fig" ], e.Figures |> Array.map _.Name |> List.ofArray)
         let! _, rest = until workers 30.0 scene
         let seen = first @ rest
 
@@ -653,7 +657,7 @@ let ``a value another library shows arrives as its display, after the run, and a
         let text (d: Displayed) = Text.Encoding.UTF8.GetString d.Bytes
 
         Assert.Equal<(string * string) list>(
-            [ "gauge", "image/svg+xml"; "swatch", "image/svg+xml"; "note", "text/plain"; "dial", "image/png"; "echo", "text/plain"; "table", "text/plain" ],
+            [ "gauge", "image/svg+xml"; "swatch", "image/svg+xml"; "note", "text/plain"; "dial", "image/png"; "echo", "text/plain"; "table", "text/plain"; "period", "image/svg+xml" ],
             displays |> List.map (fun d -> d.Name, d.Mime)
         )
 
@@ -668,6 +672,9 @@ let ``a value another library shows arrives as its display, after the run, and a
         Assert.Equal("the same", text (d "echo"))
         // Tambour's own table, as text.
         Assert.Equal("runs: 0 columns, 0 rows", text (d "table"))
+        // A value with its uncertainty, as its budget; an exact one has none to show.
+        Assert.Contains("T", text (d "period"))
+        Assert.StartsWith("<svg", (text (d "period")).TrimStart())
 
         // Every display comes after the run is reported, and before its figure.
         let index (pick: Reply -> bool) = seen |> List.findIndex pick
