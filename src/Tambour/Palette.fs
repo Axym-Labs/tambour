@@ -41,6 +41,12 @@ type Look =
 
 let private rgb (hex: string) = Color.Parse hex
 
+/// `a` taken `t` of the way towards `b`, channel by channel: a role made fainter against the
+/// background it is drawn on, without a colour of its own.
+let mix (a: Color) (b: Color) (t: float) =
+    let at (x: byte) (y: byte) = byte (System.Math.Round(float x + (float y - float x) * t))
+    Color.FromArgb(at a.A b.A, at a.R b.R, at a.G b.G, at a.B b.B)
+
 /// The font code is shown in (the editor, the output, a signature): JetBrains Mono, carried in the
 /// app so the editor looks the same on every OS.
 let code = FontFamily "avares://tambour/Fonts#JetBrains Mono, Cascadia Code, Consolas, DejaVu Sans Mono, monospace"

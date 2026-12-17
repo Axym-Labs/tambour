@@ -20,6 +20,8 @@ type TestApp =
 
         AppBuilder
             .Configure<Tambour.App>()
+            // The app's UI font, as `App.builder` registers it, so a captured frame is the app's.
+            .WithInterFont()
             .UseSkia()
             .UseHeadless(AvaloniaHeadlessPlatformOptions(UseHeadlessDrawing = false))
 
