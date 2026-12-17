@@ -147,13 +147,16 @@ let ``the grid draws a frame over a million rows within 16 ms wherever it is scr
     let slowest = Seq.max recorded
     Assert.True(slowest < limit 16.0, $"the grid's slowest Render took {slowest:F2} ms")
 
-/// A row's header selects the row, Shift extends it, Ctrl adds another; the context menu offers every grid
-/// command, as the Table menu does; a command taken there is one change, as its edits.
+/// A row's header selects the row, Shift extends it, Ctrl adds another; the right button opens the
+/// menu of what it is on: a row header's the rows' commands, a column header's the column's, and a
+/// cell's the cells'. A command taken there is one change, as its edits.
 [<AvaloniaFact>]
-let ``a row header selects its row, and the grid's commands are on its context menu`` () =
+let ``a row header selects its row, and the right button opens the menu of what it is on`` () =
     let grid, window, edits, _ = shown trials
     // A row's header: left of the cells, below the column headers and the rows above it.
     let header row = Avalonia.Point(6.0, 40.0 + Tokens.Height.gridRow * (float row + 0.5))
+    let columnHeader column = Avalonia.Point(grid.ColumnEdge column - grid.ColumnWidth column / 2.0, 12.0)
+    let cell column row = Avalonia.Point(grid.ColumnEdge column - grid.ColumnWidth column / 2.0, 40.0 + Tokens.Height.gridRow * (float row + 0.5))
     window.MouseDown(header 1, Avalonia.Input.MouseButton.Left, Avalonia.Input.RawInputModifiers.None)
     window.MouseUp(header 1, Avalonia.Input.MouseButton.Left, Avalonia.Input.RawInputModifiers.None)
     Assert.Equal(({ Column = 0; Row = 1 }, { Column = 2; Row = 1 }), grid.Selection)
@@ -161,14 +164,53 @@ let ``a row header selects its row, and the grid's commands are on its context m
     window.MouseUp(header 2, Avalonia.Input.MouseButton.Left, Avalonia.Input.RawInputModifiers.Shift)
     Assert.Equal(({ Column = 0; Row = 1 }, { Column = 2; Row = 2 }), grid.Selection)
 
-    let names =
-        grid.ContextMenu.Items
-        |> Seq.choose (function :? MenuItem as m -> Some(string m.Header) | _ -> None)
-        |> List.ofSeq
+    // The menu the right button opens at a point, by its items' names.
+    let menuAt (at: Avalonia.Point) =
+        window.MouseDown(at, Avalonia.Input.MouseButton.Right, Avalonia.Input.RawInputModifiers.None)
+        window.MouseUp(at, Avalonia.Input.MouseButton.Right, Avalonia.Input.RawInputModifiers.None)
+        Dispatcher.UIThread.RunJobs()
 
-    // The grid's commands, then how the column is shown.
-    let layout = [ "_Hide column"; "Colla_pse column"; "Fit column _width"; "Show all colum_ns" ]
-    Assert.Equal<string list>((GridCommand.all |> List.map (fun (_, name, _) -> name)) @ layout, names)
+        grid.ContextMenu.Open grid
+        Dispatcher.UIThread.RunJobs()
+
+        let names =
+            grid.ContextMenu.Items
+            |> Seq.choose (function :? MenuItem as m -> Some(string m.Header) | _ -> None)
+            |> List.ofSeq
+
+        grid.ContextMenu.Close()
+        names
+
+    // On the rows selected, which it keeps: the rows' commands, the delete last.
+    let rows = menuAt (header 2)
+    Assert.Equal(({ Column = 0; Row = 1 }, { Column = 2; Row = 2 }), grid.Selection)
+    Assert.Equal<string list>([ "_Copy rows"; "_Paste rows"; "_Duplicate rows"; "Insert row _above"; "Insert row _below"; "D_elete rows" ], rows)
+
+    // A float column's header: its name, its readings, where columns go, how it is shown.
+    let time = menuAt (columnHeader 0)
+    Assert.Equal(({ Column = 0; Row = 0 }, { Column = 0; Row = 2 }), grid.Selection)
+    Assert.Equal<string list>(
+        [ "Re_name column…"; "_Uncertainty…"; "Co_mbine as readings"; "_Copy"; "Insert column _left"; "Insert column _right"
+          "Fit _width"; "Colla_pse"; "_Hide column"; "Delete co_lumn" ],
+        time
+    )
+
+    // Another type's has no uncertainty to declare.
+    let count = menuAt (columnHeader 1)
+    Assert.DoesNotContain("_Uncertainty…", count)
+    Assert.DoesNotContain("Co_mbine as readings", count)
+
+    // A cell's, off the selection, which it selects alone: the cells' commands, then the row it is in.
+    let cells = menuAt (cell 2 0)
+    Assert.Equal(({ Column = 2; Row = 0 }, { Column = 2; Row = 0 }), grid.Selection)
+    Assert.Equal<string list>([ "Cu_t"; "_Copy"; "_Paste"; "C_lear"; "_Fill down"; "Insert row _above"; "Insert row _below"; "D_elete row" ], cells)
+
+    // Opened from the keyboard on whole rows, it is the rows' menu.
+    window.MouseDown(header 1, Avalonia.Input.MouseButton.Left, Avalonia.Input.RawInputModifiers.None)
+    window.MouseUp(header 1, Avalonia.Input.MouseButton.Left, Avalonia.Input.RawInputModifiers.None)
+    window.MouseDown(header 2, Avalonia.Input.MouseButton.Left, Avalonia.Input.RawInputModifiers.Shift)
+    window.MouseUp(header 2, Avalonia.Input.MouseButton.Left, Avalonia.Input.RawInputModifiers.Shift)
+    Assert.Equal(RowMenu, grid.MenuTarget)
 
     grid.Run GridCommand.DuplicateRows
     let expected = AddRows("trials", 3, trials.Columns |> List.map (fun c -> Values.slice 1 2 c.Values))
