@@ -82,6 +82,18 @@ type App() =
         let bare = Style(fun x -> x.OfType<TabControl>().Class("bare").Template().OfType<Avalonia.Controls.Presenters.ItemsPresenter>())
         bare.Setters.Add(Setter(Visual.IsVisibleProperty, false))
         this.Styles.Add bare
+        // Text a pane shows to read and copy, such as the output, as text on the pane: a text box of
+        // class `plain` has no box, hovered and focused as well.
+        for state in [ None; Some ":pointerover"; Some ":focus" ] do
+            let plain =
+                Style(fun x ->
+                    let box = x.OfType<TextBox>().Class("plain")
+                    let box = match state with Some s -> box.Class(s) | None -> box
+                    box.Template().OfType<Border>().Name("PART_BorderElement"))
+
+            plain.Setters.Add(Setter(Border.BackgroundProperty, Avalonia.Media.Brushes.Transparent))
+            plain.Setters.Add(Setter(Border.BorderThicknessProperty, Thickness 0.0))
+            this.Styles.Add plain
         // The figure list's chosen entry in the subtle accent of the theme, as PyCharm marks a
         // chosen thumbnail, rather than Fluent's full accent.
         for variant, look in [ ThemeVariant.Light, Palette.light; ThemeVariant.Dark, Palette.dark ] do

@@ -444,14 +444,19 @@ type TableGrid() as this =
 
     /// The glyphs a number is written with, each looked up and measured once, so a number is drawn
     /// as a run of them and never shaped. A cell holding anything else is shaped, once per text.
+    /// The digits are given one width, the widest's, each centred in it, as tabular figures are,
+    /// so the places of numbers aligned at their right edge stand under one another.
     let numerals (size: float) =
         lazy
             (let glyphs = typeface.GlyphTypeface
+             let advanceOf (c: char) = (FormattedText(string c, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, size, Brushes.Transparent)).WidthIncludingTrailingWhitespace
+             let digit = "0123456789" |> Seq.map advanceOf |> Seq.max
 
              dict
                  [ for c in "0123456789.-+E" ->
-                       let advance = (FormattedText(string c, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, size, Brushes.Transparent)).WidthIncludingTrailingWhitespace
-                       c, (glyphs.CharacterToGlyphMap.[int c], advance) ])
+                       let advance = advanceOf c
+                       let glyph = glyphs.CharacterToGlyphMap.[int c]
+                       if Char.IsDigit c then c, (glyph, digit, (digit - advance) / 2.0) else c, (glyph, advance, 0.0) ])
 
     let cellNumerals = numerals Tokens.Type.ui
     let rowNumerals = numerals Tokens.Type.small
@@ -459,11 +464,11 @@ type TableGrid() as this =
 
     /// A cell's text at a size, at its left edge and the top of its line: as a run of numerals where
     /// it is a number, as text shaped once otherwise. Its width comes back, to align by.
-    let cellText (s: string) (size: float) (glyphs: Lazy<Collections.Generic.IDictionary<char, uint16 * float>>) (brush: IBrush) =
+    let cellText (s: string) (size: float) (glyphs: Lazy<Collections.Generic.IDictionary<char, uint16 * float * float>>) (brush: IBrush) =
         let map = glyphs.Value
 
         if s.Length > 0 && s |> Seq.forall map.ContainsKey then
-            let infos = s |> Seq.mapi (fun i c -> let g, a = map.[c] in GlyphInfo(g, i, a)) |> Array.ofSeq
+            let infos = s |> Seq.mapi (fun i c -> let g, a, dx = map.[c] in GlyphInfo(g, i, a, Vector(dx, 0.0))) |> Array.ofSeq
             let width = infos |> Array.sumBy (fun g -> g.GlyphAdvance)
             let metrics = typeface.GlyphTypeface.Metrics
             let ascent = -float metrics.Ascent * size / float metrics.DesignEmHeight
@@ -1227,8 +1232,15 @@ type TableGrid() as this =
             let shownRows = min (visibleRows () + 1) (t.Rows - top)
             let drawn = spans ()
 
-            dc.FillRectangle(headerBrush, Rect(0.0, 0.0, bounds.Width, headerHeight))
-            dc.FillRectangle(headerBrush, Rect(0.0, 0.0, numbers, bounds.Height))
+            // The table ends at its last column and its last row: the lines stop there, and the
+            // page beyond is left blank rather than ruled as more of it.
+            let right = drawn |> List.fold (fun r (_, x, w) -> max r (x + w)) numbers |> min bounds.Width
+            let bottom = min bounds.Height (headerHeight + float (max 0 shownRows) * rowHeight)
+            // Between rows, a line fainter than the columns', which carry the reading down.
+            let rowLine = Pen(SolidColorBrush(Palette.mix look.Line look.Background 0.45), Tokens.border)
+
+            dc.FillRectangle(headerBrush, Rect(0.0, 0.0, right, headerHeight))
+            dc.FillRectangle(headerBrush, Rect(0.0, 0.0, numbers, bottom))
 
             // Marked rows, then the selection, under the text.
             for i in 0 .. shownRows - 1 do
@@ -1254,7 +1266,7 @@ type TableGrid() as this =
 
                 if layout.Collapsed.Contains column.Name then
                     // A collapsed column: a strip in its place, its header's tip naming it.
-                    dc.FillRectangle(headerBrush, Rect(x, 0.0, columnWidth, bounds.Height))
+                    dc.FillRectangle(headerBrush, Rect(x, 0.0, columnWidth, bottom))
                 else
                     let inner = columnWidth - 2.0 * Tokens.Space.s2
                     dc.DrawText(trimmed column.Name bold Tokens.Type.ui inner (SolidColorBrush look.Text), Point(x + Tokens.Space.s2, Tokens.Space.s1))
@@ -1281,21 +1293,21 @@ type TableGrid() as this =
                             else
                                 dc.DrawText(trimmed shown typeface Tokens.Type.ui inner ink, Point(x + Tokens.Space.s2, y))
 
-                dc.DrawLine(line, Point(x + columnWidth, 0.0), Point(x + columnWidth, bounds.Height))
+                dc.DrawLine(line, Point(x + columnWidth, 0.0), Point(x + columnWidth, bottom))
 
             // The frozen column's edge, firmer than the others.
             if frozen () > 0 then
                 let edge = start ()
-                dc.DrawLine(Pen(SolidColorBrush look.Roles.LineStrong, Tokens.border), Point(edge, 0.0), Point(edge, bounds.Height))
+                dc.DrawLine(Pen(SolidColorBrush look.Roles.LineStrong, Tokens.border), Point(edge, 0.0), Point(edge, bottom))
 
             for i in 0 .. shownRows - 1 do
                 let y = headerHeight + float i * rowHeight
                 let width, draw = cellText (string (top + i + 1)) Tokens.Type.small rowNumerals dim
                 draw dc (Point(numbers - Tokens.Space.s2 - width, y + textTop + Tokens.border))
-                dc.DrawLine(line, Point(0.0, y + rowHeight), Point(bounds.Width, y + rowHeight))
+                dc.DrawLine(rowLine, Point(0.0, y + rowHeight), Point(right, y + rowHeight))
 
-            dc.DrawLine(line, Point(0.0, headerHeight), Point(bounds.Width, headerHeight))
-            dc.DrawLine(line, Point(numbers, 0.0), Point(numbers, bounds.Height))
+            dc.DrawLine(line, Point(0.0, headerHeight), Point(right, headerHeight))
+            dc.DrawLine(line, Point(numbers, 0.0), Point(numbers, bottom))
 
         lastRender <- clock.Elapsed.TotalMilliseconds
 

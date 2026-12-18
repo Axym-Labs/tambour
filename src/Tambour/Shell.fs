@@ -2715,14 +2715,8 @@ let private actionsView (model: Model) (dispatch: Msg -> unit) : IView =
         TextBox.create [
             TextBox.placeHolderText watermark
             TextBox.verticalContentAlignment VerticalAlignment.Center
-            // Quiet: no box, a hairline under it, the panel's small type; the figure is what is seen.
-            TextBox.minHeight Tokens.Height.controlSm
-            TextBox.height Tokens.Height.controlSm
-            TextBox.fontSize Tokens.Type.small
-            TextBox.padding (Thickness(Tokens.Space.s1, 0.0))
-            TextBox.background Brushes.Transparent
-            TextBox.borderThickness (Thickness(0.0, 0.0, 0.0, Tokens.border))
-            TextBox.borderBrush (SolidColorBrush model.Look.Roles.Faint)
+            TextBox.minHeight Tokens.Height.control
+            TextBox.height Tokens.Height.control
             TextBox.isEnabled (enabled kind)
             TextBox.tip (tip kind)
             TextBox.text (model.Inputs.TryFind field |> Option.defaultValue "")
@@ -2739,43 +2733,111 @@ let private actionsView (model: Model) (dispatch: Msg -> unit) : IView =
             )
         ]
 
-    let button kind (label: string) (spec: unit -> ActionSpec option) : IView =
+    let fore = SolidColorBrush model.Look.Text
+    let dim = SolidColorBrush model.Look.Dim
+
+    /// A stroked 16 px icon, as the bars draw them.
+    let icon (data: string) (brush: IBrush) : IView =
+        Avalonia.FuncUI.DSL.Path.create [
+            Shapes.Path.data (Geometry.Parse data)
+            Shapes.Path.stroke brush
+            Shapes.Path.strokeThickness 1.5
+            Shapes.Path.strokeLineCap PenLineCap.Round
+            Shapes.Path.strokeJoin PenLineJoin.Round
+            Shapes.Path.width Tokens.Height.icon
+            Shapes.Path.height Tokens.Height.icon
+            Shapes.Path.verticalAlignment VerticalAlignment.Center
+        ]
+
+    /// A button of the strip: an icon, a word, and a chevron where it opens something; quiet until
+    /// hovered, as the table's bar has its buttons.
+    let stripButton (name: string) (glyph: string option) (word: string) (opens: bool) (attrs: IAttr<Button> list) : IView =
         Button.create [
-            Button.content label
+            Button.name name
+            Button.height Tokens.Height.control
+            Button.minHeight Tokens.Height.control
+            Button.padding (Thickness(Tokens.Space.s2, 0.0, (if opens then Tokens.Space.s1 else Tokens.Space.s2), 0.0))
+            Button.background Brushes.Transparent
+            Button.verticalAlignment VerticalAlignment.Center
+            Button.verticalContentAlignment VerticalAlignment.Center
+            Button.content (
+                StackPanel.create [
+                    StackPanel.orientation Orientation.Horizontal
+                    StackPanel.spacing Tokens.Space.s1
+                    StackPanel.children [
+                        match glyph with
+                        | Some data -> icon data fore
+                        | None -> ()
+                        TextBlock.create [ TextBlock.text word; TextBlock.verticalAlignment VerticalAlignment.Center ]
+                        if opens then icon "M4.5,6.5 L8,10 L11.5,6.5" dim
+                    ]
+                ]
+            )
+            yield! attrs
+        ]
+
+    let button kind (glyph: string option) (label: string) (spec: unit -> ActionSpec option) : IView =
+        stripButton kind glyph label false [
             Button.isEnabled (enabled kind)
             Button.tip (tip kind)
-            Button.height Tokens.Height.controlSm
-            Button.minHeight Tokens.Height.controlSm
-            Button.fontSize Tokens.Type.small
-            Button.padding (Thickness(Tokens.Space.s2, 0.0))
-            Button.background Brushes.Transparent
-            Button.verticalContentAlignment VerticalAlignment.Center
-            Button.verticalAlignment VerticalAlignment.Center
             // Every render's handler, since it reads what is typed now.
             Button.onClick ((fun _ -> spec () |> Option.iter (Act >> dispatch)), SubPatchOptions.Always)
         ]
 
-    /// A menu that acts on a choice and then shows its label again.
-    let menu kind (label: string) (items: string[]) : IView =
-        ComboBox.create [
-            ComboBox.placeholderText label
-            ComboBox.minWidth 96.0
-            ComboBox.height Tokens.Height.controlSm
-            ComboBox.minHeight Tokens.Height.controlSm
-            ComboBox.fontSize Tokens.Type.small
-            ComboBox.padding (Thickness(Tokens.Space.s2, 0.0))
-            ComboBox.background Brushes.Transparent
-            ComboBox.borderThickness (Thickness 0.0)
-            ComboBox.verticalAlignment VerticalAlignment.Center
-            ComboBox.dataItems items
-            ComboBox.selectedIndex -1
-            ComboBox.isEnabled (enabled kind && items.Length > 0)
-            ComboBox.tip (tip kind)
-            ComboBox.onSelectedIndexChanged (
-                (fun i ->
-                    if i >= 0 && i < items.Length then
-                        dispatch (Act { Kind = kind; Text = items.[i]; Lo = 0.0; Hi = 0.0 })),
+    /// A button that opens a menu of choices, each acting at once.
+    let menu kind (glyph: string option) (label: string) (items: string[]) : IView =
+        stripButton kind glyph label true [
+            Button.isEnabled (enabled kind && items.Length > 0)
+            Button.tip (tip kind)
+            Button.contextMenu (
+                ContextMenu.create [
+                    ContextMenu.viewItems [
+                        for item in items do
+                            MenuItem.create [ MenuItem.header item; MenuItem.onClick ((fun _ -> dispatch (Act { Kind = kind; Text = item; Lo = 0.0; Hi = 0.0 })), SubPatchOptions.Always) ]
+                    ]
+                ]
+            )
+            Button.onClick (
+                (fun e ->
+                    match e.Source with
+                    | :? Control as c when not (isNull c.ContextMenu) -> c.ContextMenu.Open c
+                    | _ -> ()),
                 SubPatchOptions.Always
+            )
+        ]
+
+    /// A button that opens fields, each named beside it and applied on Enter.
+    let fields (name: string) (glyph: string) (label: string) (rows: (string * IView) list) (footer: IView option) : IView =
+        stripButton name (if glyph = "" then None else Some glyph) label true [
+            Button.flyout (
+                Flyout.create [
+                    Flyout.placement PlacementMode.BottomEdgeAlignedLeft
+                    Flyout.content (
+                        StackPanel.create [
+                            StackPanel.width 300.0
+                            StackPanel.spacing Tokens.Space.s2
+                            StackPanel.children [
+                                for caption, field in rows do
+                                    DockPanel.create [
+                                        DockPanel.children [
+                                            TextBlock.create [
+                                                DockPanel.dock Dock.Left
+                                                TextBlock.width 72.0
+                                                TextBlock.verticalAlignment VerticalAlignment.Center
+                                                TextBlock.foreground dim
+                                                TextBlock.text caption
+                                            ]
+                                            field
+                                        ]
+                                    ]
+                                TextBlock.create [ TextBlock.fontSize Tokens.Type.small; TextBlock.foreground dim; TextBlock.text "Enter writes it into the script." ]
+                                match footer with
+                                | Some v -> v
+                                | None -> ()
+                            ]
+                        ]
+                    )
+                ]
             )
         ]
 
@@ -2811,8 +2873,8 @@ let private actionsView (model: Model) (dispatch: Msg -> unit) : IView =
 
         Button.create [
             Button.name "more actions"
-            Button.width Tokens.Height.controlSm
-            Button.height Tokens.Height.controlSm
+            Button.width Tokens.Height.control
+            Button.height Tokens.Height.control
             Button.padding (Thickness 0.0)
             Button.verticalAlignment VerticalAlignment.Center
             Button.horizontalContentAlignment HorizontalAlignment.Center
@@ -2870,45 +2932,37 @@ let private actionsView (model: Model) (dispatch: Msg -> unit) : IView =
     | Some f when f.Controls > 0 ->
         note "This figure is inside interact { }: it is shown and driven, but the actions edit plot { } blocks and Chart.* pipelines only."
     | Some _ ->
-        let small (width: float) (child: IView) : IView = Border.create [ Border.width width; Border.child child ]
-
-        let dash : IView =
-            TextBlock.create [ TextBlock.text "–"; TextBlock.margin (Thickness(Tokens.Space.s1, 0.0)); TextBlock.fontSize Tokens.Type.small; TextBlock.verticalAlignment VerticalAlignment.Center; TextBlock.foreground (SolidColorBrush model.Look.Dim) ]
-
-        // Two quiet rows: what the figure says, then how its axes read. Each field names itself.
-        StackPanel.create [
-            StackPanel.margin (Thickness(Tokens.Space.s3, Tokens.Space.s1, Tokens.Space.s2, Tokens.Space.s1))
-            StackPanel.spacing Tokens.Space.s1
-            StackPanel.children [
-                Grid.create [
-                    Grid.columnDefinitions $"2*,{Tokens.Space.s3},*,{Tokens.Space.s3},*"
-                    Grid.children [
-                        Border.create [ Grid.column 0; Border.child (input "title" "title" "Title" (spec "title")) ]
-                        Border.create [ Grid.column 2; Border.child (input "x label" "x label" "x label" (spec "x label")) ]
-                        Border.create [ Grid.column 4; Border.child (input "y label" "y label" "y label" (spec "y label")) ]
-                    ]
-                ]
-                DockPanel.create [
-                    DockPanel.children [
-                        StackPanel.create [
-                            StackPanel.dock Dock.Right
-                            StackPanel.orientation Orientation.Horizontal
-                            StackPanel.spacing Tokens.Space.s1
-                            StackPanel.children [ menu "theme" "Theme" themes; menu "layer" "Add layer" geoms; more ]
-                        ]
-                        StackPanel.create [
-                            StackPanel.orientation Orientation.Horizontal
-                            StackPanel.spacing Tokens.Space.s1
-                            StackPanel.children [
-                                button "log y" "Log y" (fun () -> spec "log y" "")
-                                small (2.5 * Tokens.Height.control) (input "y domain" "lo" "y from" domain)
-                                dash
-                                small (2.5 * Tokens.Height.control) (input "y domain" "hi" "to" domain)
-                            ]
-                        ]
-                    ]
-                ]
+        // One strip, as the table's bar: what the figure says and how its axes read open from it,
+        // the figure keeping the room. Where the pane is too narrow for it, it wraps.
+        DockPanel.create [
+          DockPanel.margin (Thickness(Tokens.Space.s2, Tokens.Space.s1))
+          DockPanel.children [
+           Border.create [ DockPanel.dock Dock.Right; Border.child more ]
+           WrapPanel.create [
+            WrapPanel.orientation Orientation.Horizontal
+            WrapPanel.itemSpacing Tokens.Space.s1
+            WrapPanel.children [
+                fields
+                    "labels"
+                    ""
+                    "Labels"
+                    [ "Title", input "title" "title" "Title" (spec "title")
+                      "x axis", input "x label" "x label" "x label" (spec "x label")
+                      "y axis", input "y label" "y label" "y label" (spec "y label") ]
+                    None
+                button "log y" None "Log y" (fun () -> spec "log y" "")
+                fields
+                    "y range"
+                    ""
+                    "Y range"
+                    [ "From", input "y domain" "lo" "lower end" domain
+                      "To", input "y domain" "hi" "upper end" domain ]
+                    None
+                menu "theme" None "Theme" themes
+                menu "layer" None "Add layer" geoms
             ]
+           ]
+          ]
         ]
     | None -> note "Run a script that binds a figure to edit it here."
 
@@ -3115,9 +3169,12 @@ and private tableView (model: Model) (dispatch: Msg -> unit) (t: Tambour.Data.Ta
             Button.padding (Thickness(Tokens.Space.s2, 0.0, Tokens.Space.s3, 0.0))
             Button.verticalAlignment VerticalAlignment.Center
             Button.verticalContentAlignment VerticalAlignment.Center
+            // One filled button, the bar's action; the others stand on the bar until hovered.
             if primary then
                 Button.background (SolidColorBrush look.Roles.AccentFill)
                 Button.foreground (SolidColorBrush fore)
+            else
+                Button.background Brushes.Transparent
             if not menu.IsEmpty then
                 Button.contextMenu (
                     ContextMenu.create [
@@ -3171,6 +3228,7 @@ and private tableView (model: Model) (dispatch: Msg -> unit) (t: Tambour.Data.Ta
             Button.margin (Thickness(0.0, 0.0, Tokens.Space.s1, 0.0))
             Button.padding (Thickness(Tokens.Space.s2, 0.0, Tokens.Space.s1, 0.0))
             Button.verticalContentAlignment VerticalAlignment.Center
+            Button.background Brushes.Transparent
             Button.tip "Choose the columns shown"
             Button.flyout (
                 Flyout.create [
@@ -4320,10 +4378,13 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
                     TabItem.header "Output"
                     TabItem.content (
                         TextBox.create [
+                            TextBox.classes [ "plain" ]
                             TextBox.text output
                             TextBox.isReadOnly true
                             TextBox.fontFamily Palette.code
                             TextBox.textWrapping TextWrapping.Wrap
+                            TextBox.padding (Thickness(Tokens.Space.s3, Tokens.Space.s2))
+                            TextBox.placeHolderText "What the script prints appears here."
                         ]
                     )
                 ]
@@ -4844,6 +4905,7 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
         | Some d when isNull d.Png ->
             TextBox.create [
                 TextBox.name "value display"
+                TextBox.classes [ "plain" ]
                 TextBox.text d.Text
                 TextBox.isReadOnly true
                 TextBox.fontFamily Palette.code
@@ -6991,12 +7053,43 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
                     column.Children.Add(TextBlock(Text = title, FontSize = Tokens.Type.small, FontWeight = FontWeight.SemiBold, Foreground = brush look.Dim, Height = Tokens.Height.row, Padding = Thickness(Tokens.Space.s2, Tokens.Space.s1 + Tokens.border, 0.0, 0.0)))
                     column
 
+                // The list's own housekeeping, small and dim under it.
                 let quiet (text: string) (act: unit -> unit) =
-                    let b = Button(Content = text, Background = Brushes.Transparent)
+                    let b = Button(Content = text, Background = Brushes.Transparent, FontSize = Tokens.Type.small, Foreground = brush look.Dim, Padding = Thickness(Tokens.Space.s2, Tokens.Space.s1), MinHeight = 0.0)
                     b.Click.Add(fun _ -> act ())
                     b
 
-                let panel = StackPanel(Spacing = Tokens.Space.s6, Width = 800.0, Margin = Thickness(Tokens.Space.s4, Tokens.Space.s7, Tokens.Space.s4, Tokens.Space.s5), HorizontalAlignment = HorizontalAlignment.Center)
+                /// A recent file: its icon, its name, and under the name where it is.
+                let recentEntry (icon: string) (text: string) (where: string) (there: bool) (act: unit -> unit) =
+                    let row = StackPanel(Orientation = Orientation.Horizontal, Spacing = Tokens.Space.s2)
+                    row.Children.Add(glyph icon (if there then look.Dim else look.Roles.Faint))
+                    let lines = StackPanel(VerticalAlignment = VerticalAlignment.Center)
+                    lines.Children.Add(TextBlock(Text = text, Foreground = brush (if there then look.Text else look.Roles.Faint), TextTrimming = TextTrimming.CharacterEllipsis))
+                    lines.Children.Add(TextBlock(Text = where, FontSize = Tokens.Type.small, Foreground = brush (if there then look.Dim else look.Roles.Faint), TextTrimming = TextTrimming.CharacterEllipsis))
+                    row.Children.Add lines
+
+                    let b =
+                        Button(
+                            Content = row,
+                            Background = Brushes.Transparent,
+                            HorizontalAlignment = HorizontalAlignment.Stretch,
+                            HorizontalContentAlignment = HorizontalAlignment.Left,
+                            Padding = Thickness(Tokens.Space.s2, Tokens.Space.s1),
+                            MinHeight = 0.0
+                        )
+
+                    b.Click.Add(fun _ -> act ())
+                    b
+
+                // In the middle of the window, a little above its centre, as a page is read.
+                let panel =
+                    StackPanel(
+                        Spacing = Tokens.Space.s6,
+                        Width = 720.0,
+                        Margin = Thickness(Tokens.Space.s4, Tokens.Space.s5, Tokens.Space.s4, Tokens.Space.s7 * 2.0),
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    )
                 let title = StackPanel(Orientation = Orientation.Horizontal, Spacing = Tokens.Space.s3)
 
                 // The app's icon, as tall as the name's line.
@@ -7016,7 +7109,7 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
                 if startNote <> "" then
                     panel.Children.Add(TextBlock(Text = startNote, Foreground = brush look.Warning, TextWrapping = TextWrapping.Wrap))
 
-                let columns = Avalonia.Controls.Grid(ColumnDefinitions = ColumnDefinitions $"280,{Tokens.Space.s6},*")
+                let columns = Avalonia.Controls.Grid(ColumnDefinitions = ColumnDefinitions $"280,{Tokens.Space.s7},*")
                 let start = section "Start"
                 start.Children.Add(entry "M4,1.75 H9 L12,4.75 V14.25 H4 Z M9,1.75 V4.75 H12 M8,7.5 V11.5 M6,9.5 H10" "New script" "Ctrl+N" true (fun () -> add "" None))
                 start.Children.Add(entry file "Open…" "Ctrl+O" true (fun () -> chooseOpen false))
@@ -7033,7 +7126,7 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
                         let home = Environment.GetFolderPath Environment.SpecialFolder.UserProfile
                         let where = Path.GetDirectoryName p |> fun d -> if not (String.IsNullOrEmpty home) && d.StartsWith home then "~" + d.Substring home.Length else d
                         let icon = if Directory.Exists p then folder elif Bundle.isBundle p then bundle else file
-                        let e = entry icon (Path.GetFileName p) (if there then where else $"missing · {where}") there (fun () -> if there then openPath p)
+                        let e = recentEntry icon (Path.GetFileName p) (if there then where else $"missing · {where}") there (fun () -> if there then openPath p)
 
                         // A bundle's tip shows the figure it was saved with, read from the file.
                         match (if there && Bundle.isBundle p then Bundle.thumbnail p else None) with
@@ -7051,7 +7144,7 @@ type MainWindow private (opening: (string * string option) list, group: WindowGr
                         | None -> ToolTip.SetTip(e, (if there then p else $"{p}: no longer there"))
                         recentColumn.Children.Add e
 
-                    let actions = StackPanel(Orientation = Orientation.Horizontal, Spacing = Tokens.Space.s2, Margin = Thickness(0.0, Tokens.Space.s2, 0.0, 0.0))
+                    let actions = StackPanel(Orientation = Orientation.Horizontal, Spacing = Tokens.Space.s1, Margin = Thickness(0.0, Tokens.Space.s2, 0.0, 0.0))
                     actions.Children.Add(quiet "Remove missing" (fun () -> setRecent (recent |> List.filter (fun p -> File.Exists p || Directory.Exists p))))
                     actions.Children.Add(quiet "Clear" (fun () -> setRecent []))
                     recentColumn.Children.Add actions

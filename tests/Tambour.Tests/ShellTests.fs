@@ -12,6 +12,7 @@ open Avalonia.Headless
 open Avalonia.Headless.XUnit
 open Avalonia.Input
 open Avalonia.Input.Platform
+open Avalonia.LogicalTree
 open Avalonia.Threading
 open Avalonia.VisualTree
 open Tambour
@@ -147,8 +148,17 @@ let ``an action writes the script, and the figure is run again`` () =
     window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null)
     pumpUntil 30.0 "a figure" (fun () -> not (isNull pane.Picture))
 
+    // The labels open from the strip above the figure.
+    let labels () = window.GetVisualDescendants().OfType<Button>().FirstOrDefault(fun b -> b.Name = "labels")
+    pumpUntil 30.0 "the strip" (fun () -> not (isNull (labels ())))
+    let labels = labels ()
+    labels.Flyout.ShowAt labels
+    Dispatcher.UIThread.RunJobs()
+
     let title () =
-        window.GetVisualDescendants().OfType<TextBox>().FirstOrDefault(fun t -> t.PlaceholderText = "Title")
+        match (labels.Flyout :?> Flyout).Content with
+        | :? Control as c -> c.GetLogicalDescendants().OfType<TextBox>().FirstOrDefault(fun t -> t.PlaceholderText = "Title")
+        | _ -> null
 
     pumpUntil 30.0 "the actions" (fun () -> not (isNull (title ())) && (title ()).IsEnabled)
     let more = window.GetVisualDescendants().OfType<Button>().Single(fun b -> b.Name = "more actions")
@@ -177,6 +187,11 @@ let ``an action writes the script, and the figure is run again`` () =
     Assert.True(window.GetVisualDescendants().OfType<TextBlock>().Any(fun t -> t.Text = "added Chart.withTitle"), "the action's note is not shown")
     window.CaptureRenderedFrame().Dispose()
     save window "shell-action.png"
+
+    // The labels' fields closed, the script in front again.
+    labels.Flyout.Hide()
+    editor.Editor.TextArea.Focus() |> ignore
+    Dispatcher.UIThread.RunJobs()
 
     // Typed text and the action are both the app's history: Ctrl+Z takes back the word, then the
     // action, and runs the figure again; Ctrl+Y does the action again.
