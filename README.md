@@ -78,12 +78,14 @@ this way in a notebook. HTML displays wait for RichDisplay's first published rel
 
 **Tables.** A table is a grid of typed columns, each with a name and a unit, imported from CSV or
 Arrow or typed in. A drag selects a block of cells and Ctrl+drag adds more, which Delete empties
-at once; on whole rows already empty, Delete removes them. Selecting two columns and pressing
+at once; on whole rows already empty, Delete removes them. The right button offers what applies
+where it is pressed: a column's header its name, its readings' uncertainty and how it is shown, a
+row's header the rows' commands, and a cell the cells'; the Table menu has them all. Selecting two columns and pressing
 Ctrl+Shift+P writes a `plot { }` block for them into the script, and a point picked in the figure
 marks its row in the grid. Edits to a table run the figure again and are undone like the
 script's.
 
-**Uncertainties.** *Uncertainty…* in a float column's menu says, in the lab's words, how
+**Uncertainties.** *Uncertainty…* in a float column's header menu says, in the lab's words, how
 uncertain each reading is on its own (a resolution, a ± per reading, a standard uncertainty, a
 certificate's U and k) and what every reading shares (a calibration, a zero offset). Typing
 `1.234 ± 0.005` or `1.234(5)` in a cell keeps that row's uncertainty in a column `u(name)` beside

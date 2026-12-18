@@ -351,6 +351,13 @@ type private Hit =
     | OnColumnHeader of int
     | OnRowHeader of int
 
+/// What the grid's context menu is for, as the right button picked it or, from the keyboard, as
+/// the selection's shape says: the cells, whole rows, or whole columns.
+type GridMenu =
+    | CellMenu
+    | RowMenu
+    | ColumnMenu
+
 /// What a drag with the left button, begun on the grid, selects as it goes.
 type private Drag =
     | Cells
@@ -379,6 +386,8 @@ type TableGrid() as this =
     let mutable marked: Set<int> = Set.empty
     let refused = Event<string>()
     let header = Event<int>()
+    /// What the right button last pressed on, for the context menu it opens.
+    let mutable menuOn: GridMenu option = None
     let insertColumn = Event<int>()
     let uncertainty = Event<int>()
 
@@ -963,29 +972,15 @@ type TableGrid() as this =
 
         editor.LostFocus.Add(fun _ -> if editing.IsSome then endEdit true)
 
-        // The commands on cells, rows and columns, as the Table menu has them.
-        let items =
-            [ for kind, name, keys in GridCommand.all do
-                  if GridCommand.startsGroup kind then Separator() :> Control
-                  let item = MenuItem(Header = name)
-                  if keys <> "" then item.InputGesture <- KeyGesture.Parse keys
-                  item.Click.Add(fun _ -> run kind)
-                  item ]
+        // The context menu holds what applies to what it was opened on: a cell's menu, a row
+        // header's, a column header's. The Table menu keeps every command.
+        let menu = ContextMenu()
 
-        // Then how the column at the caret is shown.
-        let layoutItems =
-            let item (header: string) (act: unit -> unit) =
-                let m = MenuItem(Header = header)
-                m.Click.Add(fun _ -> act ())
-                m :> Control
+        menu.Opening.Add(fun _ ->
+            menu.ItemsSource <- this.MenuItems(this.MenuTarget))
 
-            [ Separator() :> Control
-              item "_Hide column" (fun () -> hide focus.Column)
-              item "Colla_pse column" (fun () -> toggleCollapsed focus.Column)
-              item "Fit column _width" (fun () -> autoFit focus.Column)
-              item "Show all colum_ns" showAll ]
-
-        this.ContextMenu <- ContextMenu(ItemsSource = items @ layoutItems)
+        menu.Closed.Add(fun _ -> menuOn <- None)
+        this.ContextMenu <- menu
 
     /// Changes the grid makes to its table, as edits that hold what they replace.
     [<CLIEvent>]
@@ -1027,6 +1022,88 @@ type TableGrid() as this =
 
     /// Takes a command on the selection, as its menu entry or its key does.
     member _.Run(kind: GridCommand.Kind) = run kind
+
+    /// What the context menu opens for: what the right button pressed on, or, opened from the
+    /// keyboard, whole columns or whole rows where the selection is those, and the cells otherwise.
+    member _.MenuTarget: GridMenu =
+        match menuOn with
+        | Some target -> target
+        | None ->
+            let c0, c1, r0, r1 = selectionBounds ()
+
+            if rows () > 1 && r0 = 0 && r1 = rows () - 1 then ColumnMenu
+            elif columns () > 1 && c0 <= firstShown () && c1 >= lastShown () then RowMenu
+            else CellMenu
+
+    /// The context menu's items for what it is opened on, each command with its keys as the
+    /// preferences have them.
+    member _.MenuItems(target: GridMenu) : Control list =
+        let s = selection ()
+        let rowCount = s.R1 - s.R0 + 1
+        let shown = [ for c in s.C0 .. s.C1 do if not (s.Hidden.Contains c) then c ]
+        let plural (n: int) (one: string) (many: string) = if n = 1 then one else many
+
+        let item (label: string) (keys: string) (enabled: bool) (act: unit -> unit) =
+            let m = MenuItem(Header = label, IsEnabled = enabled)
+            if keys <> "" then (try m.InputGesture <- KeyGesture.Parse keys with _ -> ())
+            m.Click.Add(fun _ -> act ())
+            m :> Control
+
+        let command (label: string) (kind: GridCommand.Kind) =
+            let _, name, keys = GridCommand.all |> List.find (fun (k, _, _) -> k = kind)
+            let keys = Preferences.Live.Current.Keys.TryFind name |> Option.defaultValue keys
+            item label keys true (fun () -> run kind)
+
+        let line () = Separator() :> Control
+        let deleteRows = command (plural rowCount "D_elete row" "D_elete rows") GridCommand.DeleteRows
+        let insertRows = [ command "Insert row _above" GridCommand.InsertRowAbove; command "Insert row _below" GridCommand.InsertRowBelow ]
+
+        match target with
+        | CellMenu ->
+            [ command "Cu_t" GridCommand.Cut
+              command "_Copy" GridCommand.Copy
+              command "_Paste" GridCommand.Paste
+              item "C_lear" "Delete" true delete
+              command "_Fill down" GridCommand.FillDown
+              line ()
+              yield! insertRows
+              line ()
+              deleteRows ]
+        | RowMenu ->
+            [ command (plural rowCount "_Copy row" "_Copy rows") GridCommand.CopyRows
+              command (plural rowCount "_Paste row" "_Paste rows") GridCommand.PasteRows
+              command (plural rowCount "_Duplicate row" "_Duplicate rows") GridCommand.DuplicateRows
+              line ()
+              yield! insertRows
+              line ()
+              deleteRows ]
+        | ColumnMenu ->
+            let floats =
+                match table with
+                | Some t -> not shown.IsEmpty && shown |> List.forall (fun c -> c < t.Columns.Length && t.Columns.[c].Values.Kind = "float")
+                | None -> false
+
+            let one = shown.Length = 1
+            let collapsed = shown |> List.forall isCollapsed
+
+            [ item "Re_name column…" "" one (fun () -> header.Trigger s.C0)
+              // A float column's readings: how uncertain each is, and repeated ones taken together.
+              if floats then
+                  item "_Uncertainty…" "" one (fun () -> uncertainty.Trigger focus.Column)
+                  command "Co_mbine as readings" GridCommand.CombineReadings
+              line ()
+              command "_Copy" GridCommand.Copy
+              line ()
+              item "Insert column _left" "" true (fun () -> insertColumn.Trigger s.C0)
+              item "Insert column _right" "" true (fun () -> insertColumn.Trigger(s.C1 + 1))
+              line ()
+              item "Fit _width" "" true (fun () -> for c in shown do autoFit c)
+              item (if collapsed then "Ex_pand" else "Colla_pse") "" true (fun () -> for c in shown do toggleCollapsed c)
+              item (plural shown.Length "_Hide column" "_Hide columns") "" (order.Length > shown.Length) (fun () -> for c in shown do hide c)
+              if not layout.Hidden.IsEmpty || not layout.Collapsed.IsEmpty then
+                  item "Show all colum_ns" "" true showAll
+              line ()
+              command (plural shown.Length "Delete co_lumn" "Delete co_lumns") GridCommand.DeleteColumns ]
 
     /// The table shown.
     member _.Table
@@ -1302,6 +1379,14 @@ type TableGrid() as this =
         // A right click on what is selected keeps the selection for the menu it opens; elsewhere it
         // selects what it is on first.
         let c0, c1, r0, r1 = selectionBounds ()
+
+        if e.GetCurrentPoint(this).Properties.IsRightButtonPressed then
+            menuOn <-
+                match hit (e.GetPosition this) with
+                | Some(OnColumnHeader _) -> Some ColumnMenu
+                | Some(OnRowHeader _) -> Some RowMenu
+                | Some(OnCell _) -> Some CellMenu
+                | None -> None
 
         let keep =
             e.GetCurrentPoint(this).Properties.IsRightButtonPressed
