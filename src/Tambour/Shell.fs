@@ -2419,7 +2419,7 @@ let rec update (env: Env) (msg: Msg) (model: Model) : Model * Cmd<Msg> =
             Gallery = { model.Gallery with Viewing = None }
             FigureOpen = model.FigureOpen || not model.FigureWindow },
         Cmd.none
-    | ShowValue name -> { model with Status = $"{name} has no display of its library's" }, Cmd.none
+    | ShowValue name -> { model with Status = $"{name} has no display" }, Cmd.none
     | OpenPreferences ->
         env.Tabs.Preferences()
         model, Cmd.none
@@ -4198,6 +4198,9 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
         // stop the update half-way, and the workspace with it.
         let row (v: VariableInfo) : IView =
             let shows = model.Displays |> Array.exists (fun d -> d.Name = v.Name)
+            // A value with its uncertainty displays as its budget, which Tambour draws itself.
+            let budget = v.Type.StartsWith "Uncertain"
+            let showLabel = if budget then $"Show the uncertainty budget of {v.Name}" else $"Show {v.Name} as its library draws it"
 
             Button.create [
                 Button.name ("variable " + v.Name)
@@ -4216,7 +4219,7 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
                             MenuItem.create [ MenuItem.header "Copy _name"; MenuItem.onClick ((fun e -> copyFrom e.Source v.Name), SubPatchOptions.Always) ]
                             MenuItem.create [ MenuItem.header "_Go to its binding"; MenuItem.onClick ((fun _ -> dispatch (GoToBinding v.Name)), SubPatchOptions.Always) ]
                             if shows then
-                                MenuItem.create [ MenuItem.header "_Show as its library draws it"; MenuItem.onClick ((fun _ -> dispatch (ShowValue v.Name)), SubPatchOptions.Always) ]
+                                MenuItem.create [ MenuItem.header (if budget then "_Show its uncertainty budget" else "_Show as its library draws it"); MenuItem.onClick ((fun _ -> dispatch (ShowValue v.Name)), SubPatchOptions.Always) ]
                         ]
                     ]
                 )
@@ -4231,8 +4234,11 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
                                 Border.child (
                                     if shows then
                                         paneAction
-                                            "M1.5,8 C3.5,4.5 5.5,3.5 8,3.5 C10.5,3.5 12.5,4.5 14.5,8 C12.5,11.5 10.5,12.5 8,12.5 C5.5,12.5 3.5,11.5 1.5,8 Z M8,6 A2,2 0 1 1 7.99,6 Z"
-                                            $"Show {v.Name} as its library draws it"
+                                            (if budget then
+                                                 "M3,13.5 V8.5 M6.33,13.5 V3 M9.67,13.5 V6 M13,13.5 V10.5"
+                                             else
+                                                 "M1.5,8 C3.5,4.5 5.5,3.5 8,3.5 C10.5,3.5 12.5,4.5 14.5,8 C12.5,11.5 10.5,12.5 8,12.5 C5.5,12.5 3.5,11.5 1.5,8 Z M8,6 A2,2 0 1 1 7.99,6 Z")
+                                            showLabel
                                             (model.Displaying = Some v.Name)
                                             (fun () -> dispatch (ShowValue v.Name))
                                     else
@@ -4877,8 +4883,13 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
         let text =
             match displayed with
             | Some d ->
-                let typeName = model.Variables |> Array.tryFind (fun v -> v.Name = d.Name) |> Option.map (fun v -> $" : {v.Type}") |> Option.defaultValue ""
-                $"{d.Name}{typeName}, as its library shows it"
+                let typ = model.Variables |> Array.tryFind (fun v -> v.Name = d.Name) |> Option.map _.Type
+                let typeName = typ |> Option.map (fun t -> $" : {t}") |> Option.defaultValue ""
+
+                if typ |> Option.exists (fun t -> t.StartsWith "Uncertain") then
+                    $"{d.Name}{typeName}, its uncertainty budget"
+                else
+                    $"{d.Name}{typeName}, as its library shows it"
             | None -> ""
 
         let toggle (label: string) (on: bool) (msg: Msg) : IView =
@@ -4897,6 +4908,8 @@ let views (env: Env) (model: Model) (dispatch: Msg -> unit) : IView * IView =
             Border.isVisible displayed.IsSome
             Border.tip (
                 match displayed with
+                | Some d when model.Variables |> Array.exists (fun v -> v.Name = d.Name && v.Type.StartsWith "Uncertain") ->
+                    "A value of the last run with its uncertainty: each input's share of its variance. Escape goes back to the figure."
                 | Some d -> $"A value of the last run, as the library it comes from displays it ({d.Mime}), through RichDisplay. Escape goes back to the figure."
                 | None -> ""
             )
